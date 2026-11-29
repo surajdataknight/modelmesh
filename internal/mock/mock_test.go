@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelmesh/modelmesh/internal/api"
-	"github.com/modelmesh/modelmesh/internal/config"
-	"github.com/modelmesh/modelmesh/internal/sse"
+	"github.com/surajdataknight/modelmesh/internal/api"
+	"github.com/surajdataknight/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/sse"
 )
 
 func newMock(t *testing.T, mutate func(*Profile)) (*Server, *httptest.Server) {

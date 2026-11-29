@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/modelmesh/modelmesh/internal/config"
-	"github.com/modelmesh/modelmesh/internal/metrics"
-	"github.com/modelmesh/modelmesh/internal/mock"
+	"github.com/surajdataknight/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/metrics"
+	"github.com/surajdataknight/modelmesh/internal/mock"
 )
 
 // These benchmarks compare one full request sent directly to the mock with

@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/modelmesh/modelmesh/internal/api"
-	"github.com/modelmesh/modelmesh/internal/provider"
-	"github.com/modelmesh/modelmesh/internal/resilience"
+	"github.com/surajdataknight/modelmesh/internal/api"
+	"github.com/surajdataknight/modelmesh/internal/provider"
+	"github.com/surajdataknight/modelmesh/internal/resilience"
 )
 
 // Outcomes recorded in modelmesh_requests_total and the access log.

@@ -55,7 +55,7 @@ memory profile led to pooling stream buffers. The details are in
 Requires Go 1.24 or newer. There are no other dependencies.
 
 ```sh
-git clone <this repo> modelmesh && cd modelmesh
+git clone https://github.com/surajdataknight/modelmesh.git modelmesh && cd modelmesh
 make test        # unit + integration tests (use `make race` for the race detector)
 make demo        # scripted tour: failover, breaker, in-band errors, cancellation, shutdown
 ```
@@ -78,13 +78,6 @@ curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":1}'   # break provide
 ```
 
 Any OpenAI SDK works: set `base_url` to `http://localhost:8080/v1`.
-
-The module path is a placeholder. To publish under your own account, rename it:
-
-```sh
-go mod edit -module github.com/<you>/modelmesh
-grep -rl 'github.com/modelmesh/modelmesh' --include='*.go' . | xargs sed -i 's#github.com/modelmesh/modelmesh#github.com/<you>/modelmesh#g'
-```
 
 ## Features
 

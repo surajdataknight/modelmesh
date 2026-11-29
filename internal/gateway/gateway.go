@@ -19,11 +19,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/modelmesh/modelmesh/internal/api"
-	"github.com/modelmesh/modelmesh/internal/config"
-	"github.com/modelmesh/modelmesh/internal/metrics"
-	"github.com/modelmesh/modelmesh/internal/provider"
-	"github.com/modelmesh/modelmesh/internal/resilience"
+	"github.com/surajdataknight/modelmesh/internal/api"
+	"github.com/surajdataknight/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/metrics"
+	"github.com/surajdataknight/modelmesh/internal/provider"
+	"github.com/surajdataknight/modelmesh/internal/resilience"
 )
 
 // Sentinel causes attached to context cancellation, so the gateway can

@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/modelmesh/modelmesh/internal/api"
-	"github.com/modelmesh/modelmesh/internal/resilience"
-	"github.com/modelmesh/modelmesh/internal/sse"
+	"github.com/surajdataknight/modelmesh/internal/api"
+	"github.com/surajdataknight/modelmesh/internal/resilience"
+	"github.com/surajdataknight/modelmesh/internal/sse"
 )
 
 var doneEvent = []byte("data: [DONE]\n\n")

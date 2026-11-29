@@ -14,9 +14,9 @@ import (
 	"runtime"
 	"syscall"
 
-	"github.com/modelmesh/modelmesh/internal/config"
-	"github.com/modelmesh/modelmesh/internal/gateway"
-	"github.com/modelmesh/modelmesh/internal/metrics"
+	"github.com/surajdataknight/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/gateway"
+	"github.com/surajdataknight/modelmesh/internal/metrics"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".

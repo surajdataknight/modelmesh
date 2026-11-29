@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelmesh/modelmesh/internal/api"
-	"github.com/modelmesh/modelmesh/internal/config"
-	"github.com/modelmesh/modelmesh/internal/metrics"
-	"github.com/modelmesh/modelmesh/internal/mock"
-	"github.com/modelmesh/modelmesh/internal/sse"
+	"github.com/surajdataknight/modelmesh/internal/api"
+	"github.com/surajdataknight/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/metrics"
+	"github.com/surajdataknight/modelmesh/internal/mock"
+	"github.com/surajdataknight/modelmesh/internal/sse"
 )
 
 const testKey = "sk-test-local-key"

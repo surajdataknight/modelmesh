@@ -21,8 +21,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/modelmesh/modelmesh/internal/config"
-	"github.com/modelmesh/modelmesh/internal/mock"
+	"github.com/surajdataknight/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/mock"
 )
 
 func main() {

@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"github.com/modelmesh/modelmesh/internal/metrics"
+	"github.com/surajdataknight/modelmesh/internal/metrics"
 )
 
 // gwMetrics are the gateway's metric families. Every label value comes from

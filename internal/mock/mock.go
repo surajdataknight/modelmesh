@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/modelmesh/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/config"
 )
 
 // Profile describes latency and fault behavior. Rates are probabilities in
