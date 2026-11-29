@@ -111,6 +111,46 @@ func TestLongStreamOutlivesServerTimeouts(t *testing.T) {
 	}
 }
 
+func TestSlowNonStreamAnswerOutlivesClientWrite(t *testing.T) {
+	// client_write (300ms) bounds a single write, not the wait for the
+	// upstream: an answer that takes longer to arrive must still be sent.
+	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.TTFT = config.Duration(700 * time.Millisecond) }}}, nil)
+	start := time.Now()
+	resp, err := h.postErr(context.Background(), chatBody("a-only", false, ""))
+	if err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"chat.completion"`) {
+		t.Fatalf("status=%d err=%v body=%q", resp.StatusCode, err, body)
+	}
+	if time.Since(start) < 700*time.Millisecond {
+		t.Fatal("answer arrived too quickly for this test to be meaningful")
+	}
+	if n := h.requests("a-only", outSuccess); n != 1 {
+		t.Fatalf("success count = %v", n)
+	}
+}
+
+func TestLateErrorAnswerOutlivesClientWrite(t *testing.T) {
+	// The upstream hangs until the attempt timeout (700ms), well past
+	// client_write (300ms); the client must still get the 504.
+	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.HangRate = 1 }}}, func(c *config.Config) {
+		c.Timeouts.Attempt = config.Duration(700 * time.Millisecond)
+		c.Retry.MaxAttempts = 1
+	})
+	resp, err := h.postErr(context.Background(), chatBody("a-only", false, ""))
+	if err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusGatewayTimeout || !strings.Contains(string(body), `"upstream_timeout"`) {
+		t.Fatalf("status=%d err=%v body=%q", resp.StatusCode, err, body)
+	}
+}
+
 func TestGracefulShutdownDrainsInFlightStreams(t *testing.T) {
 	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.TokensPerSecond = 20; p.OutputTokens = 10 }}}, nil)
 	srv, base, served := startServer(t, h)

@@ -168,7 +168,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 				break
 			}
 			if ctx.Err() != nil {
-				g.writeFailure(w, st, g.contextFailure(ctx, ctx))
+				g.writeFailure(w, rc, st, g.contextFailure(ctx, ctx))
 				return
 			}
 			p := t.p
@@ -201,7 +201,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 						p.Sem.Release()
 						p.Breaker.Done(resilience.Ignore)
 						g.m.budgetExhausted.Inc()
-						g.writeFailure(w, st, last)
+						g.writeFailure(w, rc, st, last)
 						return
 					}
 					st.retries++
@@ -209,7 +209,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 					if !sleepCtx(ctx, resilience.Backoff(st.retries, g.cfg.Retry.BaseBackoff.D(), g.cfg.Retry.MaxBackoff.D())) {
 						p.Sem.Release()
 						p.Breaker.Done(resilience.Ignore)
-						g.writeFailure(w, st, g.contextFailure(ctx, ctx))
+						g.writeFailure(w, rc, st, g.contextFailure(ctx, ctx))
 						return
 					}
 				} else {
@@ -231,7 +231,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 			last = f
 			progressed = true
 			if !f.retryable {
-				g.writeFailure(w, st, f)
+				g.writeFailure(w, rc, st, f)
 				return
 			}
 		}
@@ -252,7 +252,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 				msg: "no provider for this model is currently available (circuit open or at capacity)"}
 		}
 	}
-	g.writeFailure(w, st, last)
+	g.writeFailure(w, rc, st, last)
 }
 
 // attempt performs one upstream call. It returns done=true when a response
@@ -304,7 +304,7 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 	if st.req.Stream {
 		return g.stream(ctx, actx, cancel, w, rc, st, t, resp, wd, sent)
 	}
-	return g.complete(ctx, actx, w, st, t, resp, sent)
+	return g.complete(ctx, actx, w, rc, st, t, resp, sent)
 }
 
 func (g *Gateway) attemptFailed(p *provider.Provider, f *failure) (bool, *failure) {
@@ -396,7 +396,7 @@ func (g *Gateway) contextFailure(ctx, actx context.Context) *failure {
 // complete handles a non-streaming 2xx response. The body is read fully and
 // validated before anything is written, so a broken upstream response can
 // still be retried.
-func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, st *reqState, t target, resp *http.Response, sent time.Time) (bool, *failure) {
+func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, resp *http.Response, sent time.Time) (bool, *failure) {
 	p := t.p
 	limit := g.cfg.Limits.MaxResponseBytes
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -431,6 +431,7 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, st 
 	h.Set("Content-Type", "application/json")
 	h.Set("Content-Length", strconv.Itoa(len(data)))
 	g.setRoutingHeaders(h, st)
+	g.armClientWrite(rc)
 	w.WriteHeader(http.StatusOK)
 	st.ttfb = g.now().Sub(st.start)
 	if _, err := w.Write(data); err != nil {
@@ -439,6 +440,13 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, st 
 	}
 	st.status, st.outcome = http.StatusOK, outSuccess
 	return true, nil
+}
+
+// armClientWrite re-arms the write deadline before a non-streaming response:
+// the one armed at request start may have passed while waiting on the
+// upstream.
+func (g *Gateway) armClientWrite(rc *http.ResponseController) {
+	_ = rc.SetWriteDeadline(g.now().Add(g.cfg.Timeouts.ClientWrite.D()))
 }
 
 func (g *Gateway) setRoutingHeaders(h http.Header, st *reqState) {
@@ -454,7 +462,7 @@ func (g *Gateway) fail(w http.ResponseWriter, st *reqState, status int, typ, cod
 }
 
 // writeFailure writes the final pre-commit error response.
-func (g *Gateway) writeFailure(w http.ResponseWriter, st *reqState, f *failure) {
+func (g *Gateway) writeFailure(w http.ResponseWriter, rc *http.ResponseController, st *reqState, f *failure) {
 	if f == nil {
 		f = &failure{status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
 			outcome: outUpstreamError, msg: "upstream request failed and the retry budget is exhausted"}
@@ -464,6 +472,7 @@ func (g *Gateway) writeFailure(w http.ResponseWriter, st *reqState, f *failure) 
 		return // nobody is listening
 	}
 	st.status = f.status
+	g.armClientWrite(rc)
 	if f.retryAfter > 0 {
 		w.Header().Set("Retry-After", retryAfterHeader(f.retryAfter))
 	}
