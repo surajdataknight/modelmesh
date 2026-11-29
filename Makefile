@@ -46,7 +46,7 @@ run-mocks: build ## Two mock providers on :9001 and :9002 (Ctrl-C to stop)
 run: build ## Gateway with configs/local.json
 	bin/modelmesh -config configs/local.json
 
-docker: ## Container image (untested in the original build environment)
+docker: ## Container image
 	docker build -t modelmesh:$(VERSION) .
 
 compose-up: ## Gateway + two mocks in containers

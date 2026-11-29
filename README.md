@@ -165,9 +165,11 @@ flowchart LR
 | Upstream | Status |
 |---|---|
 | `mockllm` (this repo) | All tests and benchmarks |
-| Ollama, vLLM, llama.cpp server (OpenAI-compatible endpoints) | Supported by the generic adapter and configs, but **not exercised in the build environment**. `configs/ollama.json` is ready for a local check. |
-| Hosted OpenAI-compatible APIs | Optional and **paid**; never needed for development. `configs/hosted-optional.json` is an example only. |
-| Docker image / Compose | Written but **not built** in the original environment, which had no network access |
+| Ollama 0.40.19 (`llama3.2:1b`) | Plain and streamed answers, and failover to `mock-a` while Ollama is stopped, with `configs/ollama.json` as it is |
+| llama.cpp server b12823 (`llama3.2:1b`) | The same checks, with a copy of `configs/ollama.json` that points at the server |
+| vLLM 0.34.0 (`Qwen2.5-0.5B-Instruct`) | The same checks, with a copy of `configs/ollama.json`; also the breaker opening while vLLM restarted and closing after one trial request |
+| Hosted OpenAI-compatible APIs | **Not exercised.** Optional and **paid**; never needed for development. `configs/hosted-optional.json` is an example only. |
+| Docker image / Compose | Built and run with Docker 29.9.3 and Compose 5.7.0: failover, streaming, `/metrics`, the Prometheus profile, non-root containers, and long streams draining on stop ([Shutdown](docs/operations.md#shutdown)) |
 
 ## Zero-cost by design
 
