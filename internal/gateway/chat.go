@@ -104,6 +104,7 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 	_ = rc.SetReadDeadline(g.now().Add(g.cfg.Timeouts.BodyRead.D()))
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.cfg.Limits.MaxBodyBytes))
 	_ = rc.SetReadDeadline(time.Time{})
+	g.armClientWrite(rc)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		switch {
@@ -443,8 +444,8 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc 
 }
 
 // armClientWrite re-arms the write deadline before a non-streaming response:
-// the one armed at request start may have passed while waiting on the
-// upstream.
+// the one armed at request start may have passed while reading the request
+// body or waiting on the upstream.
 func (g *Gateway) armClientWrite(rc *http.ResponseController) {
 	_ = rc.SetWriteDeadline(g.now().Add(g.cfg.Timeouts.ClientWrite.D()))
 }

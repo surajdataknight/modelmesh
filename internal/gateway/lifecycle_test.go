@@ -63,6 +63,29 @@ func TestSlowRequestBodyGets408(t *testing.T) {
 	}
 }
 
+func TestSlowRequestBody408OutlivesClientWrite(t *testing.T) {
+	// body_read (700ms) ends after the write deadline armed at request
+	// start (client_write, 300ms); the client must still get the 408.
+	h := newHarness(t, []mockSpec{healthy("a")}, func(c *config.Config) {
+		c.Timeouts.BodyRead = config.Duration(700 * time.Millisecond)
+	})
+	conn, err := net.Dial("tcp", h.ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"model\":", testKey)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	if e := decodeError(t, resp); resp.StatusCode != 408 || e.Code != "body_read_timeout" {
+		t.Fatalf("status=%d err=%+v", resp.StatusCode, e)
+	}
+}
+
 // startServer runs a real gateway Server (not httptest) so that server
 // timeouts and shutdown behave exactly as in production.
 func startServer(t *testing.T, h *harness) (*Server, string, chan error) {
