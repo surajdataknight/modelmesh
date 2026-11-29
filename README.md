@@ -52,13 +52,17 @@ memory profile led to pooling stream buffers. The details are in
 
 ## Quick start (₹0)
 
-Requires Go 1.24 or newer. There are no other dependencies.
+Requires Go 1.24 or newer; the code has no other dependencies. The `make` targets also
+need `make`, and the demo needs bash, curl, and jq.
 
 ```sh
 git clone https://github.com/surajdataknight/modelmesh.git modelmesh && cd modelmesh
 make test        # unit + integration tests (use `make race` for the race detector)
 make demo        # scripted tour: failover, breaker, in-band errors, cancellation, shutdown
 ```
+
+Without `make`, run the tests with `go test ./...`. On Windows, run the demo in WSL: its
+last step sends SIGTERM, which Windows does not deliver to programs.
 
 To run it by hand:
 
@@ -77,7 +81,21 @@ curl -N localhost:8080/v1/chat/completions \
 curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":1}'   # break provider A; requests keep working
 ```
 
+`fast` is a model alias defined in `configs/local.json`: requests go to mock-a (`:9001`)
+first and fail over to mock-b (`:9002`).
+
+The same setup runs in containers with Docker Compose, and the `curl` commands above work
+unchanged:
+
+```sh
+docker compose up --build -d   # gateway on :8080, mocks on :9001 and :9002
+docker compose down            # stop and remove the containers
+```
+
 Any OpenAI SDK works: set `base_url` to `http://localhost:8080/v1`.
+
+To use your own providers and aliases, edit a copy of `configs/local.json`. Every field is
+described in [docs/configuration.md](docs/configuration.md).
 
 ## Features
 
@@ -106,7 +124,8 @@ Any OpenAI SDK works: set `base_url` to `http://localhost:8080/v1`.
 - **Observability:** a JSON access log with no prompts or keys, Prometheus metrics,
   pprof, and a provider status endpoint ([docs/operations.md](docs/operations.md)).
 - **Operations:**
-  - validated JSON config that reports every error at once and rejects unknown fields;
+  - validated JSON config that reports every error at once and rejects unknown fields
+    ([docs/configuration.md](docs/configuration.md));
   - secrets taken only from the environment;
   - `/healthz` and `/readyz` endpoints;
   - graceful drain of in-flight streams on SIGTERM;
@@ -139,7 +158,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 70 tests (31 of them gateway failure-matrix and lifecycle tests) and 81%
+- **Size:** 73 tests (34 of them gateway failure-matrix and lifecycle tests) and 82%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.
