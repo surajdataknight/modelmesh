@@ -181,13 +181,14 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 				}
 				continue
 			}
-			if !p.Breaker.Allow() {
+			tk, ok := p.Breaker.Allow()
+			if !ok {
 				g.m.skips.With(p.Name, "breaker_open").Inc()
 				skippedOther++
 				continue
 			}
 			if !p.Sem.TryAcquire() {
-				p.Breaker.Done(resilience.Ignore)
+				p.Breaker.Done(tk, resilience.Ignore)
 				g.m.skips.With(p.Name, "saturated").Inc()
 				skippedOther++
 				continue
@@ -200,7 +201,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 					// delayed by a jittered backoff.
 					if !g.budget.TryWithdraw() {
 						p.Sem.Release()
-						p.Breaker.Done(resilience.Ignore)
+						p.Breaker.Done(tk, resilience.Ignore)
 						g.m.budgetExhausted.Inc()
 						g.writeFailure(w, rc, st, last)
 						return
@@ -209,7 +210,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 					g.m.retries.With(st.route.name).Inc()
 					if !sleepCtx(ctx, resilience.Backoff(st.retries, g.cfg.Retry.BaseBackoff.D(), g.cfg.Retry.MaxBackoff.D())) {
 						p.Sem.Release()
-						p.Breaker.Done(resilience.Ignore)
+						p.Breaker.Done(tk, resilience.Ignore)
 						g.writeFailure(w, rc, st, g.contextFailure(ctx, ctx))
 						return
 					}
@@ -224,7 +225,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 			}
 			tried = append(tried, p)
 			st.attempts++
-			done, f := g.attempt(ctx, w, rc, st, t)
+			done, f := g.attempt(ctx, w, rc, st, t, tk)
 			p.Sem.Release()
 			if done {
 				return
@@ -259,11 +260,11 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 // attempt performs one upstream call. It returns done=true when a response
 // (success, or a terminal error) has been written to the client; otherwise
 // it returns the failure, which the caller may retry.
-func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target) (bool, *failure) {
+func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket) (bool, *failure) {
 	p := t.p
 	body, err := st.req.UpstreamBody(t.model)
 	if err != nil {
-		p.Breaker.Done(resilience.Ignore)
+		p.Breaker.Done(tk, resilience.Ignore)
 		return false, &failure{result: "internal", status: http.StatusInternalServerError, errType: api.TypeServer,
 			code: "internal_error", outcome: outUpstreamError, msg: "failed to encode upstream request"}
 	}
@@ -290,7 +291,7 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 				outcome: outUpstreamError, msg: "could not reach upstream provider"}
 			g.log.Debug("upstream transport error", "request_id", st.id, "provider", p.Name, "err", err)
 		}
-		return g.attemptFailed(p, f)
+		return g.attemptFailed(p, tk, f)
 	}
 	defer func() {
 		// Cancel before closing: closing a body that is still streaming must
@@ -300,17 +301,17 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return g.attemptFailed(p, g.statusFailure(p, resp))
+		return g.attemptFailed(p, tk, g.statusFailure(p, resp))
 	}
 	if st.req.Stream {
-		return g.stream(ctx, actx, cancel, w, rc, st, t, resp, wd, sent)
+		return g.stream(ctx, actx, cancel, w, rc, st, t, tk, resp, wd, sent)
 	}
-	return g.complete(ctx, actx, w, rc, st, t, resp, sent)
+	return g.complete(ctx, actx, w, rc, st, t, tk, resp, sent)
 }
 
-func (g *Gateway) attemptFailed(p *provider.Provider, f *failure) (bool, *failure) {
+func (g *Gateway) attemptFailed(p *provider.Provider, tk resilience.Ticket, f *failure) (bool, *failure) {
 	g.m.attempts.With(p.Name, f.result).Inc()
-	p.Breaker.Done(f.breaker)
+	p.Breaker.Done(tk, f.breaker)
 	return false, f
 }
 
@@ -397,7 +398,7 @@ func (g *Gateway) contextFailure(ctx, actx context.Context) *failure {
 // complete handles a non-streaming 2xx response. The body is read fully and
 // validated before anything is written, so a broken upstream response can
 // still be retried.
-func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, resp *http.Response, sent time.Time) (bool, *failure) {
+func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, sent time.Time) (bool, *failure) {
 	p := t.p
 	limit := g.cfg.Limits.MaxResponseBytes
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -408,21 +409,21 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc 
 				status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_interrupted",
 				outcome: outUpstreamError, msg: "upstream response was cut off"}
 		}
-		return g.attemptFailed(p, f)
+		return g.attemptFailed(p, tk, f)
 	}
 	if int64(len(data)) > limit {
-		return g.attemptFailed(p, &failure{result: "too_large", breaker: resilience.Ignore,
+		return g.attemptFailed(p, tk, &failure{result: "too_large", breaker: resilience.Ignore,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_response_too_large",
 			outcome: outUpstreamError, msg: "upstream response exceeds max_response_bytes"})
 	}
 	if !json.Valid(data) {
-		return g.attemptFailed(p, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
+		return g.attemptFailed(p, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
 			outcome: outUpstreamError, msg: "upstream returned an invalid JSON response"})
 	}
 
 	g.m.attempts.With(p.Name, "success").Inc()
-	p.Breaker.Done(resilience.Success)
+	p.Breaker.Done(tk, resilience.Success)
 	g.m.upstreamTTFT.With(p.Name).Observe(g.now().Sub(sent).Seconds())
 	st.committed, st.provider, st.upstreamModel = true, p, t.model
 	st.usage = api.ResponseUsage(data)

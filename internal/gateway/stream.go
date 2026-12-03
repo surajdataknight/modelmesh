@@ -40,10 +40,10 @@ const drainTimeout = 100 * time.Millisecond
 // slows reading from the provider through TCP flow control, and memory per
 // stream stays bounded by one event.
 func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFunc, w http.ResponseWriter,
-	rc *http.ResponseController, st *reqState, t target, resp *http.Response, wd *watchdog, sent time.Time) (bool, *failure) {
+	rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, wd *watchdog, sent time.Time) (bool, *failure) {
 	p := t.p
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "text/event-stream" {
-		return g.attemptFailed(p, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
+		return g.attemptFailed(p, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
 			outcome: outUpstreamError, msg: "upstream did not return an event stream"})
 	}
@@ -56,16 +56,16 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 	}()
 	first, err := rd.Next()
 	if err != nil {
-		return g.attemptFailed(p, g.preCommitStreamFailure(ctx, actx, err))
+		return g.attemptFailed(p, tk, g.preCommitStreamFailure(ctx, actx, err))
 	}
 	info := api.InspectChunk(first)
 	switch {
 	case string(first) == "[DONE]" || !info.Valid:
-		return g.attemptFailed(p, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
+		return g.attemptFailed(p, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
 			outcome: outUpstreamError, msg: "upstream sent an invalid first stream event"})
 	case info.ErrorBody:
-		return g.attemptFailed(p, &failure{result: "error_event", retryable: true, breaker: resilience.Failure,
+		return g.attemptFailed(p, tk, &failure{result: "error_event", retryable: true, breaker: resilience.Failure,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
 			outcome: outUpstreamError, msg: "upstream reported an error before streaming"})
 	}
@@ -75,7 +75,7 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 	// not when the stream ends. Recording successes only at stream end while
 	// failures are recorded instantly makes a consecutive-failure breaker
 	// trip on a modestly flaky provider (found by the faults benchmark).
-	p.Breaker.Done(resilience.Success)
+	p.Breaker.Done(tk, resilience.Success)
 	wd.kick()
 	g.m.upstreamTTFT.With(p.Name).Observe(g.now().Sub(sent).Seconds())
 	st.committed, st.provider, st.upstreamModel = true, p, t.model
@@ -153,7 +153,7 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 	}
 	g.m.attempts.With(p.Name, resultLabel).Inc()
 	if result == resilience.Failure {
-		p.Breaker.Fail() // the stream broke after it had started
+		p.Breaker.Fail(tk) // the stream broke after it had started
 	}
 	st.status, st.outcome = http.StatusOK, outcome
 	return true, nil

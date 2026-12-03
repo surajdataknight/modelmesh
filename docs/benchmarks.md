@@ -186,7 +186,7 @@ fixed and pinned by a regression test.
    successes about 300 ms later. In the faults scenario that produced runs of "5
    consecutive failures" from a provider failing only 20% of the time. mock-a was skipped
    for 98.6% of requests, and its mid-stream faults were hidden by accident. Success is
-   now recorded at the commit point, and later breaks are reported with `Breaker.Fail()`.
+   now recorded at the commit point, and later breaks are reported with `Breaker.Fail`.
    The breaker now opens once in the same run instead of four times.
    (`TestBreakerCountsStreamSuccessAtCommit`)
 2. **The retry budget also charged failovers.** In the black-hole scenario this produced

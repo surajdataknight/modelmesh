@@ -158,7 +158,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 73 tests (34 of them gateway failure-matrix and lifecycle tests) and 82%
+- **Size:** 77 tests (35 of them gateway failure-matrix and lifecycle tests) and 82%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.
