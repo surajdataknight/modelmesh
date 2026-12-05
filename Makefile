@@ -8,7 +8,7 @@ export MODELMESH_API_KEYS ?= dev:sk-dev-local-key
 
 all: lint race build
 
-build: ## Build modelmesh, mockllm, loadgen into ./bin
+build: ## Build modelmesh, mockllm, loadgen, benchrig into ./bin
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/ ./cmd/...
 
 test: ## Unit and integration tests

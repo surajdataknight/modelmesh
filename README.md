@@ -8,8 +8,8 @@ handles retries, failover, circuit breaking, rate limits, and streaming with exp
 tested rules for what the client sees when something breaks.
 
 It is a single binary built only on the Go standard library. Everything in this repository
-(development, every test, the benchmarks, and the demo) runs locally against a
-fault-injecting mock provider, at zero cost.
+(development, every test, the benchmarks, the comparison with other gateways, and the
+demo) runs locally against a fault-injecting mock provider, at zero cost.
 
 ```
 client ──► modelmesh ──► provider A   (fails before the first byte?  → invisible failover to B)
@@ -49,6 +49,29 @@ The benchmarks also *changed* the code. The fault scenario exposed a circuit-bre
 the black-hole scenario exposed a retry-budget rule that blocked healthy failover, and a
 memory profile led to pooling stream buffers. The details are in
 [docs/benchmarks.md](docs/benchmarks.md#what-the-measurements-changed).
+
+## Compared with LiteLLM and Bifrost
+
+LiteLLM v1.112.1 and Bifrost v2.8.0, both open source, were measured beside ModelMesh on
+another machine (a 6-core desktop, in Docker): the same mock providers, the same load, and
+one CPU for each gateway. Medians of 5 rounds:
+
+| What | ModelMesh | LiteLLM | Bifrost |
+|---|---|---|---|
+| Gateway CPU per 64-token stream, instant mock, 10 streams/s | 0.58 ms | 37.2 ms | 2.66 ms |
+| Added first-token latency, same load | +0.34 ms | +25 ms | +1.8 ms |
+| Capacity run on one CPU, instant mock: streams/s (CPU used) | 2,145/s (72%) | 23/s (80%) | 408/s (81%) |
+| Memory when idle | 10 MB | 1,061 MB | 219 MB |
+| Provider failing 20% before streaming and 4% mid-stream, 10 streams/s: client success (direct: 73.3%) | 96.5% | 96.3% | 96.3% |
+| Dead primary provider (never answers), 10 streams/s: median TTFT | 52 ms | 2,087 ms | 2,053 ms |
+| 4× more streams offered than a limit of 60 | 25% served, the rest get an immediate 503 | 25% served, the rest get an immediate 503 | all served: no limit on open streams |
+
+The gateways still differ in places: Bifrost's circuit breaker is an Enterprise feature,
+and LiteLLM's cooldown does not trigger at this load with its defaults. Those differences,
+the method, the limitations, and every other test are in
+[docs/comparison.md](docs/comparison.md); the raw results are beside it, and
+`scripts/compare.sh` reruns the comparison. The ModelMesh numbers there differ from the
+highlights above: another machine, Go version, and method.
 
 ## Quick start (₹0)
 
@@ -195,6 +218,8 @@ flowchart LR
 - There are no paid APIs, services, or tools.
 - The only optional runtime pieces are free: Docker Engine or Podman, Ollama with local
   models, and Prometheus.
+- The comparison runs LiteLLM and Bifrost from their free, open-source images, locally,
+  against the mock providers.
 - CI uses standard GitHub-hosted runners, which GitHub documents as free for public
   repositories. Don't switch to larger runners: they are billed even on public
   repositories.

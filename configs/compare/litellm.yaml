@@ -1,0 +1,19 @@
+# LiteLLM settings for scripts/compare.sh. Same limits as configs/compare/modelmesh.json
+# where LiteLLM has the setting: 2 s for the first token (stream_timeout also bounds
+# every later read, so the gap limit is 2 s too), no retry on the same provider, then
+# the fallback group on mock-b.
+model_list:
+  - model_name: a-only
+    litellm_params: {model: openai/mock-small, api_base: "http://127.0.0.1:9001/v1", api_key: mock-unused, timeout: 120, stream_timeout: 2}
+  - model_name: fast
+    litellm_params: {model: openai/mock-small, api_base: "http://127.0.0.1:9001/v1", api_key: mock-unused, timeout: 120, stream_timeout: 2}
+  - model_name: fast-b
+    litellm_params: {model: openai/mock-small, api_base: "http://127.0.0.1:9002/v1", api_key: mock-unused, timeout: 120, stream_timeout: 2}
+router_settings:
+  num_retries: 0
+  fallbacks: [{"fast": ["fast-b"]}]
+general_settings:
+  master_key: sk-bench-local-key
+litellm_settings:
+  set_verbose: false
+  json_logs: true

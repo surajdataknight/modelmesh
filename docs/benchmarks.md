@@ -212,7 +212,9 @@ fixed and pinned by a regression test.
   variance was not quantified. Only the microbenchmarks were repeated (3×).
 - **Network:** loopback only. Real deployments add network latency on both hops, which
   makes the gateway's share of total latency even smaller.
-- **No comparison with other gateways.** They were not run here, and vendor-published
-  figures use different hardware and methods, so they are not comparable with these.
+- **No other gateways here.** Vendor-published figures use different hardware and
+  methods, so they are not comparable with these. LiteLLM and Bifrost were measured
+  beside ModelMesh on another machine, with another method: see
+  [comparison.md](comparison.md).
 - **Go version:** Go 1.24.7. Go 1.27's faster JSON decoding and allocation changes may
   shift these numbers somewhat.

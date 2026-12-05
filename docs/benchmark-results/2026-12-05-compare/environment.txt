@@ -1,0 +1,11 @@
+date: 2026-12-05 (main runs 05:26-10:56, faults at 150/s 11:15-11:40, local time)
+host: Windows 11, Intel Core i5-12400F (6 cores, 12 threads)
+docker: Docker Desktop 29.9.3, WSL2 kernel 6.18.58.1-microsoft-standard-WSL2, 6 CPUs, 6.2 GB
+modelmesh: 0249587c4496ddefad272724c2b8f7aed5ea2bda (with mockllm and loadgen), go1.27.3, linux/amd64, CGO_ENABLED=0
+litellm: ghcr.io/berriai/litellm@sha256:2a7674629d3fe9307c7906a2d72488de6a875e27228fbe0332756753ec4d24b2 (v1.112.1)
+bifrost: maximhq/bifrost@sha256:0aabbad1f76822d03071470fc1fdd05957392f5568080b74410f5a852123afc5 (v2.8.0)
+placement: mocks on CPUs 0-1, loadgen on 2-3, measuring helper on 4, gateway alone on 5
+rounds: 5, measured: 60 s per run (calibration runs 30 s)
+notes: the steps of scripts/compare.sh; faults at 150/s ran after the main runs, same session (tag fault-heavy150;
+  fault-heavy is the first faults run, at 200/s). The monitor of this run also sampled memory once a second, and the
+  per-CPU busy figures (vcpu_busy) come from /proc/stat read right before and after each measured window.

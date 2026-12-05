@@ -1,0 +1,114 @@
+{
+  "providers": {
+    "openai": {
+      "keys": [
+        {
+          "name": "mock-key",
+          "value": "mock-unused",
+          "models": [
+            "*"
+          ],
+          "weight": 1.0
+        }
+      ],
+      "network_config": {
+        "base_url": "http://127.0.0.1:9001",
+        "max_retries": 0,
+        "default_request_timeout_in_seconds": 120,
+        "stream_idle_timeout_in_seconds": 5
+      }
+    },
+    "mockb": {
+      "keys": [
+        {
+          "name": "mockb-key",
+          "value": "mock-unused",
+          "models": [
+            "*"
+          ],
+          "weight": 1.0
+        }
+      ],
+      "network_config": {
+        "base_url": "http://127.0.0.1:9002",
+        "max_retries": 0,
+        "default_request_timeout_in_seconds": 120,
+        "stream_idle_timeout_in_seconds": 5
+      },
+      "custom_provider_config": {
+        "base_provider_type": "openai",
+        "allowed_requests": {
+          "chat_completion": true,
+          "chat_completion_stream": true
+        }
+      }
+    }
+  },
+  "framework": {
+    "pricing": {
+      "pricing_url": "file:///app/data/pricing.json",
+      "model_parameters_url": "file:///app/data/model-parameters.json",
+      "mcp_library_sync_interval": 0,
+      "live_models_sync_interval": 0
+    }
+  },
+  "logs_store": {
+    "enabled": false
+  },
+  "client": {
+    "enable_logging": false,
+    "enforce_auth_on_inference": true
+  },
+  "governance": {
+    "virtual_keys": [
+      {
+        "id": "vk-bench",
+        "name": "bench",
+        "value": "sk-bf-bench-local-key",
+        "is_active": true,
+        "provider_configs": [
+          {
+            "provider": "openai",
+            "allowed_models": [
+              "*"
+            ],
+            "key_ids": [
+              "*"
+            ],
+            "weight": 1
+          },
+          {
+            "provider": "mockb",
+            "allowed_models": [
+              "*"
+            ],
+            "key_ids": [
+              "*"
+            ],
+            "weight": 1
+          }
+        ]
+      }
+    ],
+    "routing_rules": [
+      {
+        "id": "fast",
+        "name": "fast",
+        "cel_expression": "model == 'fast'",
+        "scope": "global",
+        "priority": 0,
+        "targets": [
+          {
+            "provider": "openai",
+            "model": "mock-small",
+            "weight": 1,
+            "ttft_timeout_ms": 2000
+          }
+        ],
+        "fallbacks": [
+          "mockb/mock-small"
+        ]
+      }
+    ]
+  }
+}
