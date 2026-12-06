@@ -135,7 +135,7 @@ described in [docs/configuration.md](docs/configuration.md).
     a retry budget, so a failing provider can't set off a retry storm.
 - **Reliability:**
   - first-token, idle, attempt, and overall request deadlines;
-  - a circuit breaker per provider, with half-open probes;
+  - a circuit breaker per model on each provider, with half-open probes;
   - a provider-wide cooldown on 429, honoring `Retry-After`;
   - per-provider and global concurrency limits with immediate load shedding;
   - a per-key token bucket.
@@ -186,7 +186,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 96 tests (37 of them gateway failure-matrix and lifecycle tests) and 84%
+- **Size:** 99 tests (37 of them gateway failure-matrix and lifecycle tests) and 86%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.
@@ -234,8 +234,7 @@ flowchart LR
 1. **Second API dialect:** an Anthropic Messages adapter, which would introduce a
    provider interface.
 2. **Routing limits:** goals compare list prices only (no prompt-cache or batch prices),
-   only streams are watched for a silent provider, and the breaker is per provider, so
-   one hung model also holds back its provider's other models.
+   and only streams are watched for a silent provider.
 3. **HTTP/2 to upstreams:** would remove two goroutines per open stream.
 4. **OpenTelemetry tracing:** this would be the first dependency, if justified.
 5. **Hot config reload, and key rotation without restart.**

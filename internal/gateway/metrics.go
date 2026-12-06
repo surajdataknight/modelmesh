@@ -23,7 +23,7 @@ type gwMetrics struct {
 	streams            *metrics.Gauge
 	tokens             *metrics.CounterVec // model, provider, kind, source
 	cost               *metrics.CounterVec // model, provider
-	breakerTransitions *metrics.CounterVec // provider, to
+	breakerTransitions *metrics.CounterVec // provider, model, to
 }
 
 func newMetrics(r *metrics.Registry, g *Gateway) *gwMetrics {
@@ -53,7 +53,7 @@ func newMetrics(r *metrics.Registry, g *Gateway) *gwMetrics {
 		cost: r.NewCounterVec("modelmesh_estimated_cost_usd_total",
 			"Estimated spend from configured per-1K-token prices.", "model", "provider"),
 		breakerTransitions: r.NewCounterVec("modelmesh_breaker_transitions_total",
-			"Circuit breaker transitions by provider and new state.", "provider", "to"),
+			"Circuit breaker transitions by provider, model, and new state.", "provider", "model", "to"),
 	}
 	m.budgetExhausted = r.NewCounterVec("modelmesh_retry_budget_exhausted_total",
 		"Retries denied because the retry budget was empty.").With()
@@ -65,10 +65,10 @@ func newMetrics(r *metrics.Registry, g *Gateway) *gwMetrics {
 		"Streams committed to clients and still open.").With()
 
 	r.NewGaugeFunc("modelmesh_breaker_state",
-		"Circuit breaker state per provider: 0 closed, 1 half-open, 2 open.", []string{"provider"},
+		"Circuit breaker state per provider and model: 0 closed, 1 half-open, 2 open.", []string{"provider", "model"},
 		func(emit func(float64, ...string)) {
-			for _, p := range g.providers {
-				emit(float64(p.Breaker.State()), p.Name)
+			for _, mb := range g.breakers {
+				emit(float64(mb.b.State()), mb.provider, mb.model)
 			}
 		})
 	r.NewGaugeFunc("modelmesh_provider_inflight",

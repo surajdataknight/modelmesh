@@ -46,12 +46,14 @@ step "3. Failover before the commit point: mock-a now returns 503 for every requ
 profile 9001 '{"error_rate":1}'
 chat fast false -D - -o /dev/null | grep -iE '^x-modelmesh-(provider|attempts)'
 
-step "4. Circuit breaker: after 5 consecutive failures mock-a is skipped without an attempt"
+step "4. Circuit breaker: after 5 consecutive failures mock-small on mock-a is skipped without an attempt"
 for _ in 1 2 3 4; do chat fast false -o /dev/null; done
-c http://127.0.0.1:9090/admin/providers | jq -c '.providers[] | {name, breaker}'
+c http://127.0.0.1:9090/admin/providers | jq -c '.providers[] | {name, breakers}'
 chat fast false -D - -o /dev/null | grep -iE '^x-modelmesh-(provider|attempts)'
 
-step "5. A model whose only provider has an open breaker fails fast (no upstream call)"
+step "5. Each model has its own breaker: mock-large on mock-a is still tried; 2 failed requests open it, the 3rd fails fast"
+for _ in 1 2; do chat single false -o /dev/null; done
+c http://127.0.0.1:9090/admin/providers | jq -c '.providers[] | {name, breakers}'
 chat single false -D - | grep -E '^(HTTP|Retry-After|\{)'
 
 step "6. Failure after the commit point: mock-b stalls mid-stream; the client gets an in-band error, no retry"

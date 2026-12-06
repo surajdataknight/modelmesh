@@ -541,7 +541,7 @@ func TestCircuitBreakerOpensAndRecovers(t *testing.T) {
 		t.Fatalf("half-open probe should go to a; got %q", resp.Header.Get("X-ModelMesh-Provider"))
 	}
 	for _, to := range []string{"open", "half_open", "closed"} {
-		if h.gw.m.breakerTransitions.With("a", to).Value() != 1 {
+		if h.gw.m.breakerTransitions.With("a", "mock-small", to).Value() != 1 {
 			t.Errorf("transition to %s not recorded once", to)
 		}
 	}
@@ -581,7 +581,7 @@ func TestBreakerCountsStreamSuccessAtCommit(t *testing.T) {
 	setErr(1)
 	fail()
 	fail()
-	if st := h.gw.providers[0].Breaker.State().String(); st != "closed" {
+	if st := h.breaker("a", "mock-small"); st != "closed" {
 		t.Fatalf("breaker = %s; a started stream must count as a success", st)
 	}
 }

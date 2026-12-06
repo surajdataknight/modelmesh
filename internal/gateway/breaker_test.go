@@ -1,0 +1,197 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/surajdataknight/modelmesh/internal/config"
+	"github.com/surajdataknight/modelmesh/internal/metrics"
+	"github.com/surajdataknight/modelmesh/internal/mock"
+)
+
+// newTwoModelHarness starts one provider "p" serving two models, "a" and
+// "b", each from its own mock (picked by the model in the request body),
+// and a gateway with the aliases "ma" (p/a) and "mb" (p/b).
+func newTwoModelHarness(t *testing.T, setA func(*mock.Profile), log *slog.Logger) *harness {
+	t.Helper()
+	mocks := map[string]*mock.Server{}
+	for name, set := range map[string]func(*mock.Profile){"a": setA, "b": nil} {
+		p := mock.DefaultProfile()
+		p.TTFT = 0
+		p.OutputTokens = 8
+		if set != nil {
+			set(&p)
+		}
+		ms, err := mock.New(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mocks[name] = ms
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(body, &req)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		ms, ok := mocks[req.Model]
+		if !ok {
+			http.Error(w, "unknown model", http.StatusNotFound)
+			return
+		}
+		ms.ServeHTTP(w, r)
+	}))
+	t.Cleanup(up.Close)
+
+	cfg := testConfig()
+	cfg.Providers = []config.Provider{{Name: "p", BaseURL: up.URL + "/v1", MaxConcurrent: 64}}
+	cfg.Models = []config.Model{
+		{Name: "ma", Targets: []config.Target{{Provider: "p", Model: "a"}}},
+		{Name: "mb", Targets: []config.Target{{Provider: "p", Model: "b"}}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("test config invalid: %v", err)
+	}
+	gw, err := New(cfg, log, metrics.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, cfg: cfg, gw: gw, mocks: mocks}
+	h.ts = httptest.NewServer(gw.Handler())
+	h.client = &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	t.Cleanup(func() {
+		h.client.CloseIdleConnections()
+		h.ts.Close()
+		gw.CloseIdleConnections()
+	})
+	return h
+}
+
+func hang(p *mock.Profile) { p.HangRate = 1 }
+
+// discard reads and closes a response, returning its status.
+func discard(resp *http.Response) int {
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestHungModelLeavesOtherModelsAvailable(t *testing.T) {
+	h := newTwoModelHarness(t, hang, nil)
+	ctx := context.Background()
+	// 3 attempts, then 2: five first-token timeouts open the breaker of p/a.
+	discard(h.post(ctx, chatBody("ma", true, "")))
+	discard(h.post(ctx, chatBody("ma", true, "")))
+	if n := h.mockRequests("a"); n != 5 {
+		t.Fatalf("model a reached %d times, want 5", n)
+	}
+	resp := h.post(ctx, chatBody("ma", true, ""))
+	if e := decodeError(t, resp); resp.StatusCode != http.StatusServiceUnavailable || e.Code != "no_available_provider" {
+		t.Fatalf("model a with an open breaker: status %d, code %q", resp.StatusCode, e.Code)
+	}
+	if n := h.mockRequests("a"); n != 5 {
+		t.Fatalf("an open breaker must stop attempts to model a; it was reached %d times", n)
+	}
+
+	resp = h.post(ctx, chatBody("mb", true, ""))
+	if resp.StatusCode != http.StatusOK {
+		e := decodeError(t, resp)
+		t.Fatalf("model b on the same provider: status %d, code %q; a hung model a must not shut it out", resp.StatusCode, e.Code)
+	}
+	if r := readStream(resp); !r.done || r.content == 0 {
+		t.Fatalf("model b stream = %+v", r)
+	}
+}
+
+func TestOtherModelSuccessesDoNotHideHungModel(t *testing.T) {
+	h := newTwoModelHarness(t, hang, nil)
+	ctx := context.Background()
+	for range 4 {
+		discard(h.post(ctx, chatBody("ma", true, "")))
+		for range 3 {
+			if r := readStream(h.post(ctx, chatBody("mb", true, ""))); !r.done {
+				t.Fatalf("model b stream = %+v", r)
+			}
+		}
+	}
+	// Model b's answers must not reset model a's failure count: its breaker
+	// opens after 5 failures, so later requests to a are not sent.
+	if n := h.mockRequests("a"); n != 5 {
+		t.Fatalf("hung model a reached %d times, want 5", n)
+	}
+}
+
+// lockedBuffer is a log destination that is safe to read while the gateway
+// writes to it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestBreakerStateShownPerModel(t *testing.T) {
+	var logs lockedBuffer
+	h := newTwoModelHarness(t, hang, slog.New(slog.NewJSONHandler(&logs, nil)))
+	ctx := context.Background()
+	discard(h.post(ctx, chatBody("ma", true, "")))
+	discard(h.post(ctx, chatBody("ma", true, "")))
+	readStream(h.post(ctx, chatBody("mb", true, "")))
+
+	admin := func(path string) string {
+		rec := httptest.NewRecorder()
+		h.gw.AdminHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Body.String()
+	}
+	var status struct {
+		Providers []struct {
+			Name     string            `json:"name"`
+			Breakers map[string]string `json:"breakers"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal([]byte(admin("/admin/providers")), &status); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"a": "open", "b": "closed"}
+	if len(status.Providers) != 1 || !maps.Equal(status.Providers[0].Breakers, want) {
+		t.Fatalf("/admin/providers = %+v, want breakers %v", status.Providers, want)
+	}
+
+	m := admin("/metrics")
+	for _, line := range []string{
+		`modelmesh_breaker_state{provider="p",model="a"} 2`,
+		`modelmesh_breaker_state{provider="p",model="b"} 0`,
+		`modelmesh_breaker_transitions_total{provider="p",model="a",to="open"} 1`,
+	} {
+		if !strings.Contains(m, line+"\n") {
+			t.Errorf("metrics lack %s", line)
+		}
+	}
+	if strings.Contains(m, `modelmesh_breaker_transitions_total{provider="p",model="b"`) {
+		t.Error("model b's breaker must not have changed state")
+	}
+
+	if l := `"msg":"circuit breaker transition","provider":"p","model":"a","from":"closed","to":"open"`; !strings.Contains(logs.String(), l) {
+		t.Errorf("log lacks %s", l)
+	}
+}

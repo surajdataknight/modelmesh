@@ -1,6 +1,6 @@
 // Package provider holds one upstream OpenAI-compatible endpoint together
 // with the state the gateway keeps about it: its HTTP transport, its
-// concurrency limit, its circuit breaker, and its rate-limit cooldown.
+// concurrency limit, and its rate-limit cooldown.
 //
 // There is a single concrete type rather than an interface: every MVP
 // upstream speaks the OpenAI dialect. A second dialect adapter will
@@ -22,9 +22,8 @@ import (
 
 // Provider is one upstream endpoint. It is safe for concurrent use.
 type Provider struct {
-	Name    string
-	Breaker *resilience.Breaker
-	Sem     *resilience.Semaphore
+	Name string
+	Sem  *resilience.Semaphore
 
 	chatURL   string
 	authz     string
@@ -48,7 +47,7 @@ type Provider struct {
 //   - response deadlines come from per-attempt contexts, not from
 //     Transport.ResponseHeaderTimeout, so streaming and non-streaming
 //     requests can use different budgets.
-func New(cfg config.Provider, br config.Breaker, now func() time.Time, onBreaker func(from, to resilience.State)) *Provider {
+func New(cfg config.Provider, now func() time.Time) *Provider {
 	if now == nil {
 		now = time.Now
 	}
@@ -68,7 +67,6 @@ func New(cfg config.Provider, br config.Breaker, now func() time.Time, onBreaker
 	}
 	p := &Provider{
 		Name:      cfg.Name,
-		Breaker:   resilience.NewBreaker(br.FailureThreshold, br.OpenDuration.D(), br.HalfOpenProbes, now, onBreaker),
 		Sem:       resilience.NewSemaphore(cfg.MaxConcurrent),
 		chatURL:   strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions",
 		transport: tr,

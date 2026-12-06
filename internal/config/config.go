@@ -139,7 +139,7 @@ type Retry struct {
 	MaxCooldown Duration `json:"max_cooldown"`
 }
 
-// Breaker configures the per-provider circuit breaker.
+// Breaker configures the circuit breaker kept for each model on each provider.
 type Breaker struct {
 	FailureThreshold int      `json:"failure_threshold"`
 	OpenDuration     Duration `json:"open_duration"`

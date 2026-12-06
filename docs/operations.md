@@ -52,8 +52,8 @@ configuration or fixed enums, so cardinality is bounded.
 | `modelmesh_auth_failures_total` | counter | — |
 | `modelmesh_inflight_requests`, `modelmesh_inflight_streams` | gauge | — |
 | `modelmesh_provider_inflight` | gauge | `provider` |
-| `modelmesh_breaker_state` | gauge | `provider` (0 closed, 1 half-open, 2 open) |
-| `modelmesh_breaker_transitions_total` | counter | `provider`, `to` |
+| `modelmesh_breaker_state` | gauge | `provider`, `model` (0 closed, 1 half-open, 2 open) |
+| `modelmesh_breaker_transitions_total` | counter | `provider`, `model`, `to` |
 | `modelmesh_tokens_total` | counter | `model`, `provider`, `kind` (prompt/completion), `source` (reported/estimated) |
 | `modelmesh_estimated_cost_usd_total` | counter | `model`, `provider` (only when prices are configured) |
 | `go_goroutines`, `go_heap_objects_bytes`, `go_gc_cycles_total`, `go_heap_allocs_bytes_total` | gauge/counter | — |
@@ -75,7 +75,8 @@ At `info`, ModelMesh writes one JSON line per request to stdout:
 
 Prompts, completions, and key values are never logged; the `key` field is the key's
 configured name. A request to a model with a goal also has a `goal` field. Breaker
-transitions are logged at `warn` when a breaker opens and at `info` when it closes.
+transitions are logged with `provider` and `model`, at `warn` when a breaker opens and
+at `info` when it closes.
 Rejected provider credentials (401/403) are logged at `error`.
 
 ## Profiling

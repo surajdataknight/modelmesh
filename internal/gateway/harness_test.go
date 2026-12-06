@@ -210,3 +210,15 @@ func (h *harness) requests(model, outcome string) float64 {
 }
 
 func (h *harness) mockRequests(name string) uint64 { return h.mocks[name].Stats().Requests }
+
+// breaker returns the breaker state of one model on one provider.
+func (h *harness) breaker(provider, model string) string {
+	h.t.Helper()
+	for _, mb := range h.gw.breakers {
+		if mb.provider == provider && mb.model == model {
+			return mb.b.State().String()
+		}
+	}
+	h.t.Fatalf("no breaker for %s/%s", provider, model)
+	return ""
+}

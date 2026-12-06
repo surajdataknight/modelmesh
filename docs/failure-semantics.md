@@ -26,7 +26,7 @@ it, failures arrive in-band and are never retried.
 | Other 4xx (400, 413, 422, …) | **Not retried**: the provider's status and JSON body are forwarded unchanged | ignored | `TestUpstreamClientErrorIsForwardedNotRetried` |
 | `max_attempts` reached | Error from the last failure (502 / 504 / 429) | — | `TestRetriesAreBoundedByMaxAttempts` |
 | Retry budget empty | Stops retrying an already-tried provider; failover is unaffected | — | `TestRetryBudgetPreventsRetryStorm`, `TestFailoverDoesNotSpendRetryBudget` |
-| Breaker open | Target skipped with no attempt; after `open_duration`, one half-open probe | — | `TestCircuitBreakerOpensAndRecovers` |
+| Breaker open | Target skipped with no attempt; after `open_duration`, one half-open probe. Each model on a provider has its own breaker, so the provider's other models are still tried | — | `TestCircuitBreakerOpensAndRecovers`, `TestHungModelLeavesOtherModelsAvailable`, `TestOtherModelSuccessesDoNotHideHungModel` |
 | Provider at `max_concurrent` | Target skipped with no attempt and no breaker penalty | — | `TestProviderConcurrencyLimitSkipsToNextTarget` |
 | No target can be attempted | `503 no_available_provider`, `Retry-After: 1` | — | (covered by the breaker and concurrency tests) |
 

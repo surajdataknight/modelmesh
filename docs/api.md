@@ -25,7 +25,7 @@ Admin listener (`admin_listen`, loopback by default):
 | Path | Purpose |
 |---|---|
 | `GET /metrics` | Prometheus metrics |
-| `GET /admin/providers` | Breaker state, in-flight requests, cooldown per provider, retry-budget balance |
+| `GET /admin/providers` | Per provider: breaker state of each model (`breakers`), in-flight requests, cooldown; retry-budget balance |
 | `/debug/pprof/*` | Go profiling |
 
 ## What the gateway guarantees, and what it passes through
