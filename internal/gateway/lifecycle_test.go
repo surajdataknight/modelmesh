@@ -86,6 +86,58 @@ func TestSlowRequestBody408OutlivesClientWrite(t *testing.T) {
 	}
 }
 
+func TestSlowRequestBody408ClosesConnection(t *testing.T) {
+	// After the 408 the gateway must close the connection itself, not
+	// wait for the slow client to send the rest of the body.
+	h := newHarness(t, []mockSpec{healthy("a")}, func(c *config.Config) {
+		c.Timeouts.BodyRead = config.Duration(150 * time.Millisecond)
+	})
+	conn, err := net.Dial("tcp", h.ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"model\":", testKey)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	if e := decodeError(t, resp); resp.StatusCode != 408 || e.Code != "body_read_timeout" {
+		t.Fatalf("status=%d err=%+v", resp.StatusCode, e)
+	}
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Fatalf("connection not closed after the 408: %v", err)
+	}
+}
+
+func TestOverload503OutlivesClientWrite(t *testing.T) {
+	// admission_wait (700ms) ends after the write deadline armed at request
+	// start (client_write, 300ms); the client must still get the 503.
+	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.TokensPerSecond = 20; p.OutputTokens = 1000 }}},
+		func(c *config.Config) {
+			c.Limits.MaxConcurrentRequests = 1
+			c.Limits.AdmissionWait = config.Duration(700 * time.Millisecond)
+		})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := h.post(ctx, chatBody("a-only", true, ""))
+	defer first.Body.Close()
+	if _, err := first.Body.Read(make([]byte, 64)); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := h.postErr(context.Background(), chatBody("a-only", false, ""))
+	if err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	if e := decodeError(t, resp); resp.StatusCode != 503 || e.Code != "gateway_overloaded" {
+		t.Fatalf("status=%d err=%+v", resp.StatusCode, e)
+	}
+}
+
 // startServer runs a real gateway Server (not httptest) so that server
 // timeouts and shutdown behave exactly as in production.
 func startServer(t *testing.T, h *harness) (*Server, string, chan error) {

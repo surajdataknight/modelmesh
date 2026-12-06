@@ -91,8 +91,10 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	rc := http.NewResponseController(w)
 	if !g.admit.Acquire(r.Context(), g.cfg.Limits.AdmissionWait.D()) {
 		g.m.shed.With("concurrency").Inc()
+		g.armClientWrite(rc)
 		w.Header().Set("Retry-After", "1")
 		g.fail(w, st, http.StatusServiceUnavailable, api.TypeOverloaded, "gateway_overloaded", outOverloaded,
 			"gateway is at its concurrency limit; retry later")
@@ -102,12 +104,12 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 	g.m.inflight.Add(1)
 	defer g.m.inflight.Add(-1)
 
-	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(g.now().Add(g.cfg.Timeouts.BodyRead.D()))
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.cfg.Limits.MaxBodyBytes))
-	_ = rc.SetReadDeadline(time.Time{})
 	g.armClientWrite(rc)
 	if err != nil {
+		// The read deadline stays set: net/http drains the unread body
+		// after this handler returns, and would otherwise wait on the client.
 		var tooLarge *http.MaxBytesError
 		switch {
 		case errors.As(err, &tooLarge):
@@ -125,6 +127,7 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	_ = rc.SetReadDeadline(time.Time{})
 	st.bodyLen = len(body)
 
 	req, rerr := api.ParseChatRequest(body)
@@ -459,8 +462,8 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc 
 }
 
 // armClientWrite re-arms the write deadline before a non-streaming response:
-// the one armed at request start may have passed while reading the request
-// body or waiting on the upstream.
+// the one armed at request start may have passed while waiting for an
+// admission slot, reading the request body or waiting on the upstream.
 func (g *Gateway) armClientWrite(rc *http.ResponseController) {
 	_ = rc.SetWriteDeadline(g.now().Add(g.cfg.Timeouts.ClientWrite.D()))
 }
