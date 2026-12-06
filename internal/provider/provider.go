@@ -32,8 +32,6 @@ type Provider struct {
 	transport *http.Transport
 	now       func() time.Time
 	cooldown  atomic.Int64 // unix nanoseconds until which the provider is skipped
-
-	PricePrompt, PriceCompletion float64 // USD per 1K tokens
 }
 
 // New builds a provider with its own connection pool.
@@ -69,15 +67,13 @@ func New(cfg config.Provider, br config.Breaker, now func() time.Time, onBreaker
 		MaxResponseHeaderBytes: 64 << 10,
 	}
 	p := &Provider{
-		Name:            cfg.Name,
-		Breaker:         resilience.NewBreaker(br.FailureThreshold, br.OpenDuration.D(), br.HalfOpenProbes, now, onBreaker),
-		Sem:             resilience.NewSemaphore(cfg.MaxConcurrent),
-		chatURL:         strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions",
-		transport:       tr,
-		client:          &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		now:             now,
-		PricePrompt:     cfg.PricePer1KPrompt,
-		PriceCompletion: cfg.PricePer1KCompletion,
+		Name:      cfg.Name,
+		Breaker:   resilience.NewBreaker(br.FailureThreshold, br.OpenDuration.D(), br.HalfOpenProbes, now, onBreaker),
+		Sem:       resilience.NewSemaphore(cfg.MaxConcurrent),
+		chatURL:   strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions",
+		transport: tr,
+		client:    &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		now:       now,
 	}
 	if cfg.APIKey != "" {
 		p.authz = "Bearer " + cfg.APIKey

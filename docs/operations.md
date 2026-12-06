@@ -74,8 +74,9 @@ At `info`, ModelMesh writes one JSON line per request to stdout:
 ```
 
 Prompts, completions, and key values are never logged; the `key` field is the key's
-configured name. Breaker transitions are logged at `warn` when a breaker opens and at
-`info` when it closes. Rejected provider credentials (401/403) are logged at `error`.
+configured name. A request to a model with a goal also has a `goal` field. Breaker
+transitions are logged at `warn` when a breaker opens and at `info` when it closes.
+Rejected provider credentials (401/403) are logged at `error`.
 
 ## Profiling
 

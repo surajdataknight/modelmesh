@@ -55,13 +55,18 @@ type Gateway struct {
 }
 
 type route struct {
-	name    string
+	name    string // the model alias, also for a goal name (metrics, logs)
+	goal    string // "" = list order
 	targets []target
+	answer  *answerLen // shared by an alias and its goal names
 }
 
 type target struct {
-	p     *provider.Provider
-	model string
+	p       *provider.Provider
+	model   string
+	s       *speed // shared by every route with this provider and model
+	price   config.Price
+	quality int
 }
 
 type apiKey struct {
@@ -103,17 +108,33 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 		byName[name] = p
 		g.providers = append(g.providers, p)
 	}
+	speeds := map[[2]string]*speed{}
 	for _, mc := range cfg.Models {
-		r := &route{name: mc.Name}
+		var targets []target
 		for _, t := range mc.Targets {
 			p, ok := byName[t.Provider]
 			if !ok {
 				return nil, errors.New("unknown provider " + t.Provider)
 			}
-			r.targets = append(r.targets, target{p: p, model: t.Model})
+			key := [2]string{t.Provider, t.Model}
+			if speeds[key] == nil {
+				speeds[key] = &speed{}
+			}
+			tg := target{p: p, model: t.Model, s: speeds[key], price: cfg.TargetPrice(t)}
+			if t.Quality != nil {
+				tg.quality = *t.Quality
+			}
+			targets = append(targets, tg)
 		}
-		g.routes[mc.Name] = r
-		g.models = append(g.models, mc.Name)
+		answer := &answerLen{}
+		add := func(name, goal string) {
+			g.routes[name] = &route{name: mc.Name, goal: goal, targets: targets, answer: answer}
+			g.models = append(g.models, name)
+		}
+		add(mc.Name, mc.Goal)
+		for _, goal := range mc.RequestGoals {
+			add(config.GoalName(mc.Name, goal), goal)
+		}
 	}
 
 	newBucket := func() *resilience.TokenBucket {

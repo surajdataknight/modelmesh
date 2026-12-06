@@ -16,7 +16,7 @@ for chunk in client.chat.completions.create(
 | Method and path | Auth | Purpose |
 |---|---|---|
 | `POST /v1/chat/completions` | Bearer key | Chat completion, streaming or not |
-| `GET /v1/models` | Bearer key | Lists the configured model **aliases** |
+| `GET /v1/models` | Bearer key | Lists the configured model **aliases**, and the `<alias>:<goal>` names added by `request_goals` |
 | `GET /healthz` | none | Liveness (always 200 while the process runs) |
 | `GET /readyz` | none | Readiness (503 while shutting down) |
 

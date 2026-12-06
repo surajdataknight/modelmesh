@@ -3,9 +3,10 @@
 **A small LLM gateway in Go whose behavior under failure is specified, tested, and measured.**
 
 ModelMesh sits between your applications and OpenAI-compatible LLM providers. It exposes
-one OpenAI-style endpoint and routes each model alias to an ordered list of providers. It
-handles retries, failover, circuit breaking, rate limits, and streaming with explicit,
-tested rules for what the client sees when something breaks.
+one OpenAI-style endpoint and routes each model alias to a list of providers, in order or
+ranked by speed, price, or quality. It handles retries, failover, circuit breaking, rate
+limits, and streaming with explicit, tested rules for what the client sees when something
+breaks.
 
 It is a single binary built only on the Go standard library. Everything in this repository
 (development, every test, the benchmarks, the comparison with other gateways, and the
@@ -124,7 +125,11 @@ described in [docs/configuration.md](docs/configuration.md).
 
 - **API:** an OpenAI Chat Completions subset, streaming and non-streaming. ModelMesh
   rewrites the model alias and forwards every other field unchanged ([docs/api.md](docs/api.md)).
-- **Routing:** each alias maps to an ordered list of providers.
+- **Routing:** each alias maps to a list of providers.
+  - Tried in order, or ranked for each request by a goal: `fastest` (a wait learned from
+    each provider's answers and its load), `cheapest` (the price of this request), or
+    `best` (a quality you set). A provider that has gone silent is tried last
+    ([Routing goals](docs/configuration.md#routing-goals)).
   - Failover to a provider not yet tried is immediate.
   - Retrying a provider that already failed waits a full-jitter backoff and is limited by
     a retry budget, so a failing provider can't set off a retry storm.
@@ -159,7 +164,7 @@ described in [docs/configuration.md](docs/configuration.md).
 ```mermaid
 flowchart LR
     C[Client] --> A[auth · per-key limit · admission]
-    A --> R[router: targets · cooldown · breaker · retry budget]
+    A --> R[router: goal ranking · cooldown · breaker · retry budget]
     R --> S[stream proxy: commit point · watchdog · in-band errors]
     S --> P1[provider A]
     S --> P2[provider B]
@@ -181,7 +186,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 77 tests (35 of them gateway failure-matrix and lifecycle tests) and 82%
+- **Size:** 94 tests (35 of them gateway failure-matrix and lifecycle tests) and 84%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.
@@ -228,8 +233,9 @@ flowchart LR
 
 1. **Second API dialect:** an Anthropic Messages adapter, which would introduce a
    provider interface.
-2. **Health- and latency-aware routing:** EWMA-based routing with outlier ejection.
-   Today's routing is ordered failover.
+2. **Routing limits:** goals compare list prices only (no prompt-cache or batch prices),
+   only streams are watched for a silent provider, and the breaker is per provider, so
+   one hung model also holds back its provider's other models.
 3. **HTTP/2 to upstreams:** would remove two goroutines per open stream.
 4. **OpenTelemetry tracing:** this would be the first dependency, if justified.
 5. **Hot config reload, and key rotation without restart.**

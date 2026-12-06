@@ -45,6 +45,9 @@ func run() error {
 	}
 	if *check {
 		fmt.Printf("config %s is valid: %d providers, %d models\n", *cfgPath, len(cfg.Providers), len(cfg.Models))
+		for _, w := range cfg.Warnings() {
+			fmt.Println("warning:", w)
+		}
 		return nil
 	}
 
@@ -64,6 +67,9 @@ func run() error {
 		return err
 	}
 
+	for _, w := range cfg.Warnings() {
+		log.Warn(w)
+	}
 	if cfg.Auth.Mode == "none" {
 		log.Warn("authentication is disabled (auth.mode = none); do not expose this listener")
 	}

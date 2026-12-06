@@ -155,25 +155,103 @@ type Provider struct {
 	// Empty means no Authorization header is sent (mock, Ollama).
 	APIKeyEnv     string `json:"api_key_env"`
 	MaxConcurrent int    `json:"max_concurrent"`
-	// Prices are in USD per 1,000 tokens and only feed the cost estimate
-	// metric. Leave zero for local providers.
-	PricePer1KPrompt     float64 `json:"price_per_1k_prompt"`
-	PricePer1KCompletion float64 `json:"price_per_1k_completion"`
+	// Prices are in USD per 1,000 tokens. They feed the estimated cost
+	// metric and the "cheapest" goal, for every target of this provider
+	// that sets no price of its own. See Config.TargetPrice for a missing
+	// price.
+	PricePer1KPrompt     *float64 `json:"price_per_1k_prompt,omitempty"`
+	PricePer1KCompletion *float64 `json:"price_per_1k_completion,omitempty"`
 
 	// APIKey is resolved from APIKeyEnv at load time.
 	APIKey string `json:"-"`
 }
 
-// Model maps a public model alias to an ordered list of upstream targets.
+// Model maps a public model alias to a list of upstream targets. Without a
+// goal the targets are tried in the order listed; with one they are ranked
+// for each request.
 type Model struct {
-	Name    string   `json:"name"`
-	Targets []Target `json:"targets"`
+	Name string `json:"name"`
+	// Goal is GoalFastest, GoalCheapest, GoalBest, or empty (list order).
+	Goal string `json:"goal,omitempty"`
+	// RequestGoals are goals a client may ask for by name: each one adds
+	// the model name GoalName(Name, goal).
+	RequestGoals []string `json:"request_goals,omitempty"`
+	Targets      []Target `json:"targets"`
 }
 
 // Target is one upstream (provider, model) pair.
 type Target struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// Prices in USD per 1,000 tokens for this target only; when both are
+	// absent the provider's prices apply.
+	PricePer1KPrompt     *float64 `json:"price_per_1k_prompt,omitempty"`
+	PricePer1KCompletion *float64 `json:"price_per_1k_completion,omitempty"`
+	// Quality ranks targets for GoalBest: higher is better. Set it on every
+	// target of a model or on none.
+	Quality *int `json:"quality,omitempty"`
+}
+
+// Routing goals.
+const (
+	GoalFastest  = "fastest"  // lowest expected wait
+	GoalCheapest = "cheapest" // lowest price for the request
+	GoalBest     = "best"     // highest quality
+)
+
+func validGoal(g string) bool { return g == GoalFastest || g == GoalCheapest || g == GoalBest }
+
+// GoalName is the model name a client sends to ask for goal on alias.
+func GoalName(alias, goal string) string { return alias + ":" + goal }
+
+// Price is a target's price in USD per 1,000 tokens.
+type Price struct {
+	Prompt, Completion float64
+	// Known is false when no price is written for the target or its
+	// provider and the provider is not on a local address.
+	Known bool
+}
+
+// TargetPrice resolves the price of t: its own prices if either is set,
+// else its provider's if either is set, else free when the provider is on
+// a local address (IsLocalURL), else unknown. A written 0 is a price; the
+// missing half of a pair counts as 0.
+func (c *Config) TargetPrice(t Target) Price {
+	if t.PricePer1KPrompt != nil || t.PricePer1KCompletion != nil {
+		return Price{Prompt: deref(t.PricePer1KPrompt), Completion: deref(t.PricePer1KCompletion), Known: true}
+	}
+	for _, p := range c.Providers {
+		if p.Name != t.Provider {
+			continue
+		}
+		if p.PricePer1KPrompt != nil || p.PricePer1KCompletion != nil {
+			return Price{Prompt: deref(p.PricePer1KPrompt), Completion: deref(p.PricePer1KCompletion), Known: true}
+		}
+		return Price{Known: IsLocalURL(p.BaseURL)}
+	}
+	return Price{}
+}
+
+func deref(f *float64) float64 {
+	if f == nil {
+		return 0
+	}
+	return *f
+}
+
+// IsLocalURL reports whether baseURL points at this machine or a private
+// network: a loopback or private address, host.docker.internal, or a host
+// name without a dot (localhost, a Compose service, a LAN name).
+func IsLocalURL(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate()
+	}
+	return host == "host.docker.internal" || (host != "" && !strings.Contains(host, "."))
 }
 
 // Defaults returns a configuration with every default applied and no
@@ -424,7 +502,7 @@ func (c *Config) Validate() error {
 		if p.MaxConcurrent < 1 {
 			add("%s.max_concurrent: must be positive", where)
 		}
-		if p.PricePer1KPrompt < 0 || p.PricePer1KCompletion < 0 {
+		if deref(p.PricePer1KPrompt) < 0 || deref(p.PricePer1KCompletion) < 0 {
 			add("%s: prices must not be negative", where)
 		}
 	}
@@ -445,6 +523,7 @@ func (c *Config) Validate() error {
 		if len(m.Targets) == 0 {
 			add("%s.targets: at least one target is required", where)
 		}
+		withQuality := 0
 		for j, tg := range m.Targets {
 			if !providers[tg.Provider] {
 				add("%s.targets[%d].provider: unknown provider %q", where, j, tg.Provider)
@@ -452,9 +531,92 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(tg.Model) == "" {
 				add("%s.targets[%d].model: must not be empty", where, j)
 			}
+			if deref(tg.PricePer1KPrompt) < 0 || deref(tg.PricePer1KCompletion) < 0 {
+				add("%s.targets[%d]: prices must not be negative", where, j)
+			}
+			if tg.Quality != nil {
+				withQuality++
+			}
+		}
+		if withQuality > 0 && withQuality < len(m.Targets) {
+			add("%s: quality is set on %d of %d targets; set it on every target or on none", where, withQuality, len(m.Targets))
+		}
+		if m.Goal != "" && !validGoal(m.Goal) {
+			add("%s.goal: must be fastest, cheapest, or best (got %q)", where, m.Goal)
+		}
+	}
+	// Names made from request_goals must not clash with any model name.
+	for i, m := range c.Models {
+		seen := map[string]bool{}
+		for j, goal := range m.RequestGoals {
+			where := fmt.Sprintf("models[%d].request_goals[%d]", i, j)
+			if !validGoal(goal) {
+				add("%s: must be fastest, cheapest, or best (got %q)", where, goal)
+				continue
+			}
+			if seen[goal] {
+				add("%s: duplicate goal %q", where, goal)
+				continue
+			}
+			seen[goal] = true
+			name := GoalName(m.Name, goal)
+			if !nameRE.MatchString(name) {
+				add("%s: %q is not a valid model name", where, name)
+			} else if models[name] {
+				add("%s: model name %q is already in use", where, name)
+			}
+			models[name] = true
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Warnings lists settings that are valid but probably not what was meant.
+// Prices only matter to models that can be routed by GoalCheapest, and
+// quality only to those that can be routed by GoalBest.
+func (c *Config) Warnings() []string {
+	var out []string
+	for _, m := range c.Models {
+		goals := map[string]bool{m.Goal: true}
+		for _, g := range m.RequestGoals {
+			goals[g] = true
+		}
+		if goals[GoalCheapest] {
+			var unknown []string
+			known := 0
+			for _, t := range m.Targets {
+				if c.TargetPrice(t).Known {
+					known++
+				} else {
+					unknown = append(unknown, t.Provider+"/"+t.Model)
+				}
+			}
+			switch {
+			case known == 0:
+				out = append(out, fmt.Sprintf("model %q: no target has a known price, so \"cheapest\" ranks by speed alone", m.Name))
+			case len(unknown) > 0:
+				out = append(out, fmt.Sprintf("model %q: no price for %s; under \"cheapest\" it is tried after every priced target",
+					m.Name, strings.Join(unknown, ", ")))
+			}
+			byProvider := map[string][]string{}
+			for _, t := range m.Targets {
+				if t.PricePer1KPrompt == nil && t.PricePer1KCompletion == nil {
+					byProvider[t.Provider] = append(byProvider[t.Provider], t.Model)
+				}
+			}
+			for _, p := range c.Providers {
+				shared := byProvider[p.Name]
+				if len(shared) > 1 && (p.PricePer1KPrompt != nil || p.PricePer1KCompletion != nil) {
+					out = append(out, fmt.Sprintf("model %q: %s of provider %q share the provider's price; set each target's own price",
+						m.Name, strings.Join(shared, ", "), p.Name))
+				}
+			}
+		}
+		if goals[GoalBest] && len(m.Targets) > 0 && m.Targets[0].Quality == nil {
+			out = append(out, fmt.Sprintf("model %q: no target has a quality, so \"best\" ranks by speed alone", m.Name))
+		}
+	}
+	return out
 }
 
 // IsLoopback reports whether addr ("host:port") binds only to loopback.

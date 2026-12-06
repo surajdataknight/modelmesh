@@ -53,9 +53,76 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `providers[].base_url` | required | Including the API prefix, e.g. `http://127.0.0.1:11434/v1`. No embedded credentials. |
 | `providers[].api_key_env` | — | Environment variable holding the provider key. Startup fails if it is set but empty. |
 | `providers[].max_concurrent` | `256` | In-flight attempts to this provider; also its idle-connection pool size |
-| `providers[].price_per_1k_prompt`, `price_per_1k_completion` | `0` | USD per 1K tokens, used only for `modelmesh_estimated_cost_usd_total` |
+| `providers[].price_per_1k_prompt`, `price_per_1k_completion` | — | USD per 1K tokens for every target of this provider that has no price of its own. Used for `modelmesh_estimated_cost_usd_total` and the `cheapest` goal. Write `0` for a free provider; a missing price is explained under [Routing goals](#routing-goals). A price per 1M tokens divided by 1000 gives the price per 1K ($2.50 per 1M = `0.0025`). |
 | `models[].name` | required | Public alias that clients send as `model` |
-| `models[].targets[]` | required | Ordered `{ "provider": …, "model": … }`; the first is preferred, the rest are failover |
+| `models[].goal` | — | `fastest`, `cheapest`, or `best`: rank the targets for each request ([Routing goals](#routing-goals)). Without it the targets are tried in the order listed. |
+| `models[].request_goals` | — | Goals a client may ask for by name: each one adds the model `<name>:<goal>`, listed by `/v1/models` |
+| `models[].targets[]` | required | `{ "provider": …, "model": … }`. Without a goal the first is preferred and the rest are failover. |
+| `models[].targets[].price_per_1k_prompt`, `price_per_1k_completion` | the provider's | This target's own price, for a provider that serves models at different prices |
+| `models[].targets[].quality` | — | A whole number, higher is better, that ranks targets for `best`. Set it on every target of a model or on none. |
+
+## Routing goals
+
+Without a `goal`, a model's targets are tried in the order listed. With one, they are
+ranked again for each request; every target stays in the list, behind the better ones, as
+failover. A target in 429 cooldown, with its breaker open, or at `max_concurrent` is
+passed over as before.
+
+| Goal | Ranks by | Equal ones by |
+|---|---|---|
+| `fastest` | Expected wait | List order |
+| `cheapest` | Price of this request | Expected wait |
+| `best` | `quality`, highest first | Expected wait |
+
+- **Expected wait** is learned per target (provider and model) from its own answers:
+  streams by the time to the first event, non-streaming requests by the time per output
+  token. A reading's weight halves every 10 s, so recent answers count most, and a timeout
+  counts as the time waited. A target that has had no answers for a while looks faster
+  (its number halves every 20 s), so it is tried again. Requests already in flight to a
+  target raise its expected wait by an amount learned from its own answers, and so does a
+  request to it that is overdue.
+- **Price of a request** = body bytes / 4 × the prompt price + the model's average answer
+  length × the completion price. The average answer length is learned from the model's
+  answers; it starts at 256 tokens. Only list prices are compared: prompt caching, batch
+  discounts, and service tiers are not seen.
+- **A missing price** counts as free when the provider's `base_url` is on this machine or
+  a private network (a loopback or private address, `host.docker.internal`, or a host name
+  without a dot), and as unknown otherwise. Under `cheapest`, a target with an unknown
+  price is tried after every target with a known one.
+- **A silent target is tried last.** A target is silent when a stream to it has waited
+  longer than 5 s, or 10 times its usual time to the first event if that is longer, and
+  nothing has come back from it since. It returns to its place as soon as anything comes
+  back from it or that stream ends. Nothing is cut: requests already sent to it wait for
+  their own timeout. Only streams are watched.
+
+```json
+{
+  "name": "chat",
+  "goal": "cheapest",
+  "request_goals": ["fastest", "best"],
+  "targets": [
+    { "provider": "ollama", "model": "llama3.2:1b", "quality": 1 },
+    { "provider": "hosted", "model": "small-model", "quality": 2,
+      "price_per_1k_prompt": 0.00015, "price_per_1k_completion": 0.0006 },
+    { "provider": "hosted", "model": "large-model", "quality": 3,
+      "price_per_1k_prompt": 0.0025, "price_per_1k_completion": 0.01 }
+  ]
+}
+```
+
+Clients send `chat` for the cheapest target, and `chat:fastest` or `chat:best` for the
+others. Metrics count all three under `chat`; the access log adds a `goal` field. A goal
+that is not listed is not a model name (404).
+
+At startup, and with `-check`, ModelMesh warns about settings that are valid but
+probably mistakes: under `cheapest`, a target with an unknown price next to priced ones,
+a model where no target has a known price, or two models of one provider that share only
+the provider's price; under `best`, a model where no target has a `quality`.
+
+**Local models and `timeouts.first_token`:** a local server that loads a model on first
+use (such as Ollama) sends nothing until the model is in memory, and giving up during the
+load stops the load. Keep `first_token` above the slowest model load: a 9B model loaded
+from disk took 30 s on a test machine, and `configs/ollama.json` uses 120 s.
 
 ## Example files
 

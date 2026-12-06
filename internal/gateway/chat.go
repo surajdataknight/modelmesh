@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/surajdataknight/modelmesh/internal/api"
+	"github.com/surajdataknight/modelmesh/internal/config"
 	"github.com/surajdataknight/modelmesh/internal/provider"
 	"github.com/surajdataknight/modelmesh/internal/resilience"
 )
@@ -47,6 +48,7 @@ type reqState struct {
 	failovers     int
 	provider      *provider.Provider
 	upstreamModel string
+	price         config.Price // of the target that answered
 	committed     bool
 	ttfb          time.Duration
 	usage         *api.Usage
@@ -161,10 +163,11 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 	var minCooldown time.Duration
 	skippedCooldown, skippedOther := 0, 0
 	maxAttempts := g.cfg.Retry.MaxAttempts
+	targets := g.order(st)
 
 	for st.attempts < maxAttempts {
 		progressed := false
-		for _, t := range st.route.targets {
+		for _, t := range targets {
 			if st.attempts >= maxAttempts {
 				break
 			}
@@ -260,7 +263,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 // attempt performs one upstream call. It returns done=true when a response
 // (success, or a terminal error) has been written to the client; otherwise
 // it returns the failure, which the caller may retry.
-func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket) (bool, *failure) {
+func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket) (done bool, f *failure) {
 	p := t.p
 	body, err := st.req.UpstreamBody(t.model)
 	if err != nil {
@@ -282,6 +285,11 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 	}
 
 	sent := g.now()
+	pd := t.s.begin(kindOf(st.req.Stream), sent)
+	defer func() {
+		timedOut := f != nil && (f.result == "first_token_timeout" || f.result == "attempt_timeout")
+		t.s.end(pd, g.now(), timedOut, st.route.answer.get())
+	}()
 	resp, err := p.Do(actx, body, st.req.Stream, st.id)
 	if err != nil {
 		f := g.contextFailure(ctx, actx)
@@ -304,9 +312,9 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 		return g.attemptFailed(p, tk, g.statusFailure(p, resp))
 	}
 	if st.req.Stream {
-		return g.stream(ctx, actx, cancel, w, rc, st, t, tk, resp, wd, sent)
+		return g.stream(ctx, actx, cancel, w, rc, st, t, tk, resp, wd, pd)
 	}
-	return g.complete(ctx, actx, w, rc, st, t, tk, resp, sent)
+	return g.complete(ctx, actx, w, rc, st, t, tk, resp, pd)
 }
 
 func (g *Gateway) attemptFailed(p *provider.Provider, tk resilience.Ticket, f *failure) (bool, *failure) {
@@ -398,7 +406,7 @@ func (g *Gateway) contextFailure(ctx, actx context.Context) *failure {
 // complete handles a non-streaming 2xx response. The body is read fully and
 // validated before anything is written, so a broken upstream response can
 // still be retried.
-func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, sent time.Time) (bool, *failure) {
+func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, pd *pending) (bool, *failure) {
 	p := t.p
 	limit := g.cfg.Limits.MaxResponseBytes
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -424,10 +432,16 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc 
 
 	g.m.attempts.With(p.Name, "success").Inc()
 	p.Breaker.Done(tk, resilience.Success)
-	g.m.upstreamTTFT.With(p.Name).Observe(g.now().Sub(sent).Seconds())
-	st.committed, st.provider, st.upstreamModel = true, p, t.model
+	now := g.now()
+	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
+	st.committed, st.provider, st.upstreamModel, st.price = true, p, t.model, t.price
 	st.usage = api.ResponseUsage(data)
 	st.respBytes = len(data)
+	tokens := api.EstimateTokens(len(data))
+	if st.usage != nil && st.usage.CompletionTokens > 0 {
+		tokens = st.usage.CompletionTokens
+	}
+	t.s.answered(pd, now, now.Sub(pd.sent).Seconds()/float64(max(tokens, 1)))
 
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
@@ -523,8 +537,11 @@ func (g *Gateway) finish(st *reqState) {
 		pn := st.provider.Name
 		g.m.tokens.With(model, pn, "prompt", source).Add(float64(prompt))
 		g.m.tokens.With(model, pn, "completion", source).Add(float64(completion))
-		if c := (float64(prompt)*st.provider.PricePrompt + float64(completion)*st.provider.PriceCompletion) / 1000; c > 0 {
+		if c := (float64(prompt)*st.price.Prompt + float64(completion)*st.price.Completion) / 1000; c > 0 {
 			g.m.cost.With(model, pn).Add(c)
+		}
+		if st.outcome == outSuccess {
+			st.route.answer.add(completion)
 		}
 	}
 
@@ -542,6 +559,9 @@ func (g *Gateway) finish(st *reqState) {
 	}
 	if st.key != nil {
 		attrs = append(attrs, slog.String("key", st.key.name))
+	}
+	if st.route != nil && st.route.goal != "" {
+		attrs = append(attrs, slog.String("goal", st.route.goal))
 	}
 	if st.provider != nil {
 		attrs = append(attrs, slog.String("provider", st.provider.Name), slog.String("upstream_model", st.upstreamModel),

@@ -40,7 +40,7 @@ const drainTimeout = 100 * time.Millisecond
 // slows reading from the provider through TCP flow control, and memory per
 // stream stays bounded by one event.
 func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFunc, w http.ResponseWriter,
-	rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, wd *watchdog, sent time.Time) (bool, *failure) {
+	rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, wd *watchdog, pd *pending) (bool, *failure) {
 	p := t.p
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "text/event-stream" {
 		return g.attemptFailed(p, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
@@ -77,8 +77,10 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 	// trip on a modestly flaky provider (found by the faults benchmark).
 	p.Breaker.Done(tk, resilience.Success)
 	wd.kick()
-	g.m.upstreamTTFT.With(p.Name).Observe(g.now().Sub(sent).Seconds())
-	st.committed, st.provider, st.upstreamModel = true, p, t.model
+	now := g.now()
+	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
+	t.s.answered(pd, now, now.Sub(pd.sent).Seconds())
+	st.committed, st.provider, st.upstreamModel, st.price = true, p, t.model, t.price
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
