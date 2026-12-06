@@ -1,7 +1,8 @@
 # Failure semantics
 
-This is ModelMesh's behavioral contract. Every row is pinned by a test. The test name is
-in the last column; all of them are in `internal/gateway/*_test.go`.
+This is ModelMesh's behavioral contract. The last column names the tests that pin each
+row (— means no test yet). They are in `internal/gateway/*_test.go`, except
+`TestInspectChunk` (`internal/api`).
 
 **Commit point**: the moment the gateway sends response headers and the first
 upstream event (for streams) or the full validated body (for non-streaming requests).
@@ -53,13 +54,13 @@ data: {"error":{"message":"upstream stream stalled","type":"timeout_error","para
 |---|---|---|
 | Client disconnects mid-stream | The attempt context is cancelled and the upstream connection is closed at once (under 1 ms in tests); all resources are released; outcome `client_closed` | `TestClientDisconnectCancelsUpstream` |
 | Client stops reading (slow consumer) | The per-write deadline (`client_write`) expires, the stream ends, and upstream is cancelled. Memory stays bounded because nothing is buffered beyond one event; outcome `slow_client` | `TestSlowConsumerIsDisconnected` |
-| Request body arrives too slowly | `408 body_read_timeout`, connection closed | `TestSlowRequestBodyGets408` |
+| Request body arrives too slowly | `408 body_read_timeout`, then the connection is closed; the 408 arrives even when `body_read` is longer than `client_write` | `TestSlowRequestBodyGets408`, `TestSlowRequestBody408ClosesConnection`, `TestSlowRequestBody408OutlivesClientWrite` |
 | Body over `max_body_bytes` | `413 request_too_large` | `TestRequestValidation` |
 | Invalid JSON, missing `model` or `messages`, bad `stream` | `400 invalid_request` with `param` | `TestRequestValidation` |
 | Unknown model alias | `404 model_not_found` | `TestRequestValidation` |
 | Missing or invalid API key | `401 missing_api_key` / `invalid_api_key` | `TestAuthenticationAndPerKeyRateLimit` |
 | Per-key rate limit exceeded | `429 rate_limit_exceeded` with `Retry-After` | `TestAuthenticationAndPerKeyRateLimit` |
-| Gateway at `max_concurrent_requests` | Immediate `503 gateway_overloaded`, `Retry-After: 1`; never reaches a provider | `TestOverloadIsShedImmediately` |
+| Gateway at `max_concurrent_requests` | Waits up to `admission_wait` for a free slot (default `0s`: no wait); if none frees up, `503 gateway_overloaded`, `Retry-After: 1`; never reaches a provider | `TestOverloadIsShedImmediately`, `TestOverload503OutlivesClientWrite` |
 
 ## Gateway lifecycle
 
@@ -67,6 +68,7 @@ data: {"error":{"message":"upstream stream stalled","type":"timeout_error","para
 |---|---|---|
 | SIGTERM with streams in flight | `/readyz` turns 503; listener closes; streams finish within `shutdown_grace` | `TestGracefulShutdownDrainsInFlightStreams` |
 | Streams longer than every server timeout | Unaffected: only per-write and idle deadlines apply | `TestLongStreamOutlivesServerTimeouts` |
+| Plain answer or error that takes longer than `client_write` to arrive | Still sent: `client_write` limits each write, not the wait for the provider | `TestSlowNonStreamAnswerOutlivesClientWrite`, `TestLateErrorAnswerOutlivesClientWrite` |
 | Many requests across all failure modes | Goroutine count returns to baseline (7 → 7) | `TestNoGoroutineLeaksAcrossFailureModes` |
 | Sequential requests to one provider | Connections are reused (1 connection for 10 requests, even when the upstream ends its response late) | `TestUpstreamConnectionsAreReused`, `TestConnectionReusedWhenTerminatorArrivesLate` |
 | Event followed by half of the next | The complete event is flushed immediately | `TestEventIsNotHeldBehindPartialEvent` |
