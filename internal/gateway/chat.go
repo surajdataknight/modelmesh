@@ -290,11 +290,11 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 	defer cancel(nil)
 	var wd *watchdog
 	if st.req.Stream {
-		wd = startWatchdog(g.cfg.Timeouts.FirstToken.D(), g.cfg.Timeouts.Idle.D(), cancel)
+		wd = startWatchdog(t.firstToken, t.idle, cancel)
 		defer wd.stop()
 	} else {
 		var stop context.CancelFunc
-		actx, stop = context.WithTimeoutCause(actx, g.cfg.Timeouts.Attempt.D(), errAttemptTimeout)
+		actx, stop = context.WithTimeoutCause(actx, t.attempt, errAttemptTimeout)
 		defer stop()
 	}
 

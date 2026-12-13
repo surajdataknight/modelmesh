@@ -70,6 +70,8 @@ type target struct {
 	cd      *resilience.Cooldown // shared the same way
 	price   config.Price
 	quality int
+	// per-attempt timeouts: the target's own where set, else the global ones
+	firstToken, idle, attempt time.Duration
 }
 
 // modelState is the circuit breaker and the 429 cooldown of one model on one
@@ -131,6 +133,7 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 			}
 			ms := states[key]
 			tg := target{p: p, model: t.Model, s: speeds[key], br: ms.b, cd: ms.cd, price: cfg.TargetPrice(t)}
+			tg.firstToken, tg.idle, tg.attempt = cfg.TimeoutsFor(t)
 			if t.Quality != nil {
 				tg.quality = *t.Quality
 			}

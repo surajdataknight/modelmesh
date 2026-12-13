@@ -195,6 +195,36 @@ type Target struct {
 	// Quality ranks targets for GoalBest: higher is better. Set it on every
 	// target of a model or on none.
 	Quality *int `json:"quality,omitempty"`
+	// Timeouts are this target's own per-attempt timeouts, for a model
+	// slower than the others (such as a reasoning model that thinks before
+	// its first token).
+	Timeouts *TargetTimeouts `json:"timeouts,omitempty"`
+}
+
+// TargetTimeouts replace timeouts.first_token, idle, and attempt for one
+// target; a field left out keeps the global value.
+type TargetTimeouts struct {
+	FirstToken *Duration `json:"first_token,omitempty"`
+	Idle       *Duration `json:"idle,omitempty"`
+	Attempt    *Duration `json:"attempt,omitempty"`
+}
+
+// TimeoutsFor returns the first-token, idle, and attempt timeouts of t: its
+// own where set, else the global ones.
+func (c *Config) TimeoutsFor(t Target) (firstToken, idle, attempt time.Duration) {
+	firstToken, idle, attempt = c.Timeouts.FirstToken.D(), c.Timeouts.Idle.D(), c.Timeouts.Attempt.D()
+	if o := t.Timeouts; o != nil {
+		if o.FirstToken != nil {
+			firstToken = o.FirstToken.D()
+		}
+		if o.Idle != nil {
+			idle = o.Idle.D()
+		}
+		if o.Attempt != nil {
+			attempt = o.Attempt.D()
+		}
+	}
+	return firstToken, idle, attempt
 }
 
 // Routing goals.
@@ -545,6 +575,13 @@ func (c *Config) Validate() error {
 			}
 			if tg.Quality != nil {
 				withQuality++
+			}
+			if o := tg.Timeouts; o != nil {
+				for name, d := range map[string]*Duration{"first_token": o.FirstToken, "idle": o.Idle, "attempt": o.Attempt} {
+					if d != nil && *d <= 0 {
+						add("%s.targets[%d].timeouts.%s: must be positive", where, j, name)
+					}
+				}
 			}
 		}
 		if withQuality > 0 && withQuality < len(m.Targets) {

@@ -281,6 +281,66 @@ func TestFirstTokenTimeoutFailsOver(t *testing.T) {
 	}
 }
 
+func TestTargetTimeoutsReplaceGlobalOnes(t *testing.T) {
+	// One slow model and three aliases on it: "a-only" with the global
+	// timeouts (first token and idle 100ms, attempt 300ms), "first" with its
+	// own first_token only, and "slow" with its own first_token, idle, and
+	// attempt. The model sends its first event after 400ms, then a token
+	// every 200ms; a plain answer takes about 1s.
+	dur := func(d time.Duration) *config.Duration { c := config.Duration(d); return &c }
+	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) {
+		p.TTFT = config.Duration(400 * time.Millisecond)
+		p.TokensPerSecond = 5
+		p.OutputTokens = 3
+	}}}, func(c *config.Config) {
+		c.Timeouts.FirstToken = config.Duration(100 * time.Millisecond)
+		c.Timeouts.Idle = config.Duration(100 * time.Millisecond)
+		c.Timeouts.Attempt = config.Duration(300 * time.Millisecond)
+		c.Retry.MaxAttempts = 1
+		on := func(o *config.TargetTimeouts) []config.Target {
+			return []config.Target{{Provider: "a", Model: "mock-small", Timeouts: o}}
+		}
+		c.Models = append(c.Models,
+			config.Model{Name: "first", Targets: on(&config.TargetTimeouts{FirstToken: dur(2 * time.Second)})},
+			config.Model{Name: "slow", Targets: on(&config.TargetTimeouts{
+				FirstToken: dur(2 * time.Second), Idle: dur(time.Second), Attempt: dur(3 * time.Second)})})
+	})
+	ctx := context.Background()
+
+	t.Run("first_token", func(t *testing.T) {
+		resp := h.post(ctx, chatBody("a-only", true, ""))
+		if e := decodeError(t, resp); resp.StatusCode != http.StatusGatewayTimeout || e.Code != "upstream_timeout" {
+			t.Fatalf("global first_token: status %d, code %q; want 504 upstream_timeout", resp.StatusCode, e.Code)
+		}
+		// The target's own first_token lets the stream start; its idle is
+		// still the global one, shorter than the gap between tokens.
+		resp = h.post(ctx, chatBody("first", true, ""))
+		r := readStream(resp)
+		if resp.StatusCode != http.StatusOK || r.done || r.errEv == nil || r.errEv.Code != "upstream_stalled" {
+			t.Fatalf("own first_token, global idle: status %d, stream %+v; want 200, then upstream_stalled",
+				resp.StatusCode, r)
+		}
+	})
+	t.Run("idle", func(t *testing.T) {
+		resp := h.post(ctx, chatBody("slow", true, ""))
+		if r := readStream(resp); resp.StatusCode != http.StatusOK || !r.done || r.content != 3 || r.errEv != nil {
+			t.Fatalf("own first_token and idle: status %d, stream %+v; want all 3 tokens and [DONE]", resp.StatusCode, r)
+		}
+	})
+	t.Run("attempt", func(t *testing.T) {
+		resp := h.post(ctx, chatBody("a-only", false, ""))
+		if e := decodeError(t, resp); resp.StatusCode != http.StatusGatewayTimeout || e.Code != "upstream_timeout" {
+			t.Fatalf("global attempt: status %d, code %q; want 504 upstream_timeout", resp.StatusCode, e.Code)
+		}
+		resp = h.post(ctx, chatBody("slow", false, ""))
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"chat.completion"`) {
+			t.Fatalf("own attempt: status %d, body %s; want 200", resp.StatusCode, body)
+		}
+	})
+}
+
 func TestPreCommitStreamFaultsFailOver(t *testing.T) {
 	cases := map[string]func(*mock.Profile){
 		"malformed first event":  func(p *mock.Profile) { p.MalformedRate = 1; p.FaultAfterTokens = -1 },

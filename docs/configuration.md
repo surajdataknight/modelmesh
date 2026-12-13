@@ -61,6 +61,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `models[].targets[]` | required | `{ "provider": …, "model": … }`. Without a goal the first is preferred and the rest are failover. |
 | `models[].targets[].price_per_1k_prompt`, `price_per_1k_completion` | the provider's | This target's own price, for a provider that serves models at different prices |
 | `models[].targets[].quality` | — | A whole number, higher is better, that ranks targets for `best`. Set it on every target of a model or on none. |
+| `models[].targets[].timeouts` | the global ones | `{ "first_token": …, "idle": …, "attempt": … }`: this target's own timeouts, for a model slower than the others, such as a reasoning model that thinks before its first token. A field left out keeps the global value. `timeouts.request` still bounds the whole request. |
 
 ## Routing goals
 
@@ -123,7 +124,9 @@ the provider's price; under `best`, a model where no target has a `quality`.
 **Local models and `timeouts.first_token`:** a local server that loads a model on first
 use (such as Ollama) sends nothing until the model is in memory, and giving up during the
 load stops the load. Keep `first_token` above the slowest model load: a 9B model loaded
-from disk took 30 s on a test machine, and `configs/ollama.json` uses 120 s.
+from disk took 30 s on a test machine, and `configs/ollama.json` uses 120 s. If only some
+models are that slow, set `first_token` on their targets instead
+(`models[].targets[].timeouts`) and keep the global one short.
 
 ## Example files
 

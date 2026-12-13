@@ -9,6 +9,9 @@ upstream event (for streams) or the full validated body (for non-streaming reque
 Before it, failures are invisible to the client and may be retried or failed over. After
 it, failures arrive in-band and are never retried.
 
+`first_token`, `idle`, and `attempt` below are the target's own values where it sets them
+(`models[].targets[].timeouts`), else the global ones (`TestTargetTimeoutsReplaceGlobalOnes`).
+
 ## Upstream failures before the commit point
 
 | Failure | Gateway behavior | Breaker | Test |
@@ -40,7 +43,7 @@ data: {"error":{"message":"upstream stream stalled","type":"timeout_error","para
 
 | Failure | `code` | Retried? | Upstream | Breaker | Test |
 |---|---|---|---|---|---|
-| No event for `timeouts.idle` (also right after the first event) | `upstream_stalled` | no | cancelled | failure | `TestMidStreamFaultsAreReportedInBandAndNotRetried/stall`, `TestEarlyStreamStallUsesIdleTimeout` |
+| No event for `idle` (also right after the first event) | `upstream_stalled` | no | cancelled | failure | `TestMidStreamFaultsAreReportedInBandAndNotRetried/stall`, `TestEarlyStreamStallUsesIdleTimeout` |
 | Connection cut, or EOF without `[DONE]` | `upstream_interrupted` | no | closed | failure | `…/cut` |
 | Event that is not a valid, non-empty JSON object | `upstream_malformed_response` | no | closed | failure | `…/malformed`, `TestInspectChunk` |
 | Provider sends an `{"error":…}` event | the provider's event is forwarded as-is | no | closed | failure | — |

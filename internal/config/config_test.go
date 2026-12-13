@@ -90,6 +90,36 @@ func TestShutdownDelay(t *testing.T) {
 	}
 }
 
+func TestTargetTimeouts(t *testing.T) {
+	keys := env(map[string]string{"MODELMESH_API_KEYS": "sk-test-local-key"})
+	withTimeouts := func(o string) string {
+		return strings.Replace(minimal, `"model": "mock-small"}`, `"model": "mock-small", "timeouts": `+o+`}`, 1)
+	}
+	cfg, err := Parse([]byte(withTimeouts(`{"first_token": "2m", "attempt": "5m"}`)), keys)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	first, idle, attempt := cfg.TimeoutsFor(cfg.Models[0].Targets[0])
+	if first != 2*time.Minute || idle != 30*time.Second || attempt != 5*time.Minute {
+		t.Fatalf("TimeoutsFor = %v, %v, %v; want 2m, 30s (global idle), 5m", first, idle, attempt)
+	}
+	first, idle, attempt = cfg.TimeoutsFor(Target{Provider: "mock-a", Model: "other"})
+	if first != 30*time.Second || idle != 30*time.Second || attempt != 2*time.Minute {
+		t.Fatalf("TimeoutsFor without own timeouts = %v, %v, %v; want the global 30s, 30s, 2m", first, idle, attempt)
+	}
+
+	for o, want := range map[string]string{
+		`{"idle": "0s"}`:       "models[0].targets[0].timeouts.idle: must be positive",
+		`{"attempt": "-1s"}`:   "models[0].targets[0].timeouts.attempt: must be positive",
+		`{"request": "10m"}`:   `unknown field "request"`,
+		`{"first_token": 120}`: "duration must be a string",
+	} {
+		if _, err := Parse([]byte(withTimeouts(o)), keys); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("timeouts %s: err = %v; want %q", o, err, want)
+		}
+	}
+}
+
 func TestAuthNoneMustBeExplicit(t *testing.T) {
 	raw := strings.Replace(minimal, "{", `{"auth": {"mode": "none"},`, 1)
 	if _, err := Parse([]byte(raw), env(nil)); err != nil {

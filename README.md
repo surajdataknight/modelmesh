@@ -135,7 +135,8 @@ described in [docs/configuration.md](docs/configuration.md).
   - Retrying a target that already failed waits a full-jitter backoff and is limited by
     a retry budget, so a failing provider can't set off a retry storm.
 - **Reliability:**
-  - first-token, idle, attempt, and overall request deadlines;
+  - first-token, idle, attempt, and overall request deadlines; a target can set its own
+    first three, for a slow model such as a reasoning model;
   - a circuit breaker per model on each provider, with half-open probes;
   - a cooldown on 429 per model on each provider, honoring `Retry-After`;
   - per-provider and global concurrency limits with immediate load shedding;
@@ -187,7 +188,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 105 tests (40 of them gateway failure-matrix and lifecycle tests) and 87%
+- **Size:** 107 tests (41 of them gateway failure-matrix and lifecycle tests) and 87%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.
