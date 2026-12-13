@@ -159,9 +159,10 @@ var (
 )
 
 // InspectChunk extracts accounting and error information from one OpenAI
-// stream chunk. Any valid, non-empty JSON object is accepted, because
-// providers add their own chunks (empty choices, choices without a delta,
-// usage without choices) that clients expect to receive. The fast path
+// stream chunk or a non-streaming completion body. Any valid, non-empty JSON
+// object is accepted, because providers add their own chunks (empty choices,
+// choices without a delta, usage without choices) that clients expect to
+// receive. The fast path
 // (ordinary content chunk) performs a validity scan plus a few byte
 // searches and does not decode the JSON.
 func InspectChunk(p []byte) ChunkInfo {
@@ -245,17 +246,6 @@ func skipWS(p []byte, i int) int {
 		i++
 	}
 	return i
-}
-
-// ResponseUsage extracts usage from a non-streaming completion body.
-func ResponseUsage(body []byte) *Usage {
-	var r struct {
-		Usage *Usage `json:"usage"`
-	}
-	if json.Unmarshal(body, &r) != nil {
-		return nil
-	}
-	return r.Usage
 }
 
 // EstimateTokens is a deliberately rough fallback (about 4 bytes per token)

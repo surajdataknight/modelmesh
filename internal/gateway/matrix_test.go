@@ -315,6 +315,43 @@ func TestNonStreamBrokenResponsesFailOver(t *testing.T) {
 	}
 }
 
+func TestNonStreamErrorAndNonObjectBodiesFailOver(t *testing.T) {
+	cases := []struct{ name, body, code string }{
+		{"error object", `{"error":{"message":"model overloaded","type":"server_error"}}`, "upstream_error"},
+		{"error string", `{"error":"overloaded"}`, "upstream_error"},
+		{"null", `null`, "upstream_malformed_response"},
+		{"empty object", `{}`, "upstream_malformed_response"},
+		{"array", `[]`, "upstream_malformed_response"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, c.body)
+			}))
+			t.Cleanup(bad.Close)
+			h := newHarness(t, []mockSpec{healthy("b")}, func(cfg *config.Config) {
+				cfg.Providers = append(cfg.Providers, config.Provider{Name: "bad", BaseURL: bad.URL + "/v1", MaxConcurrent: 8})
+				cfg.Models = append(cfg.Models,
+					config.Model{Name: "bad-first", Targets: []config.Target{{Provider: "bad", Model: "x"}, {Provider: "b", Model: "mock-small"}}},
+					config.Model{Name: "bad-only", Targets: []config.Target{{Provider: "bad", Model: "x"}}})
+			})
+
+			resp := h.post(context.Background(), chatBody("bad-first", false, ""))
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 200 || resp.Header.Get("X-ModelMesh-Provider") != "b" || h.mockRequests("b") != 1 {
+				t.Fatalf("status=%d provider=%q body=%s", resp.StatusCode, resp.Header.Get("X-ModelMesh-Provider"), body)
+			}
+
+			resp = h.post(context.Background(), chatBody("bad-only", false, ""))
+			if e := decodeError(t, resp); resp.StatusCode != 502 || e.Code != c.code {
+				t.Fatalf("status=%d err=%+v", resp.StatusCode, e)
+			}
+		})
+	}
+}
+
 func TestEarlyStreamStallUsesIdleTimeout(t *testing.T) {
 	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) {
 		p.FaultAfterTokens = 1

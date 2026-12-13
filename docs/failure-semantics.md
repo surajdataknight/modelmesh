@@ -20,7 +20,7 @@ it, failures arrive in-band and are never retried.
 | No answer before `attempt` (non-streaming) | Attempt cancelled; fail over | failure | (same code path as above) |
 | Stream ends or is cut before its first event | Fail over | failure | `TestPreCommitStreamFaultsFailOver` |
 | First event is not a valid, non-empty JSON object (invalid JSON, `null`, `{}`), is `[DONE]`, or is an error | Fail over | failure | `TestPreCommitStreamFaultsFailOver`, `TestInspectChunk` |
-| Non-streaming body is cut off or invalid JSON | Fail over | failure | `TestNonStreamBrokenResponsesFailOver` |
+| Non-streaming body is cut off, is not a valid, non-empty JSON object (invalid JSON, `null`, `{}`), or is an error (`{"error":…}` with a 2xx status) | Fail over | failure | `TestNonStreamBrokenResponsesFailOver`, `TestNonStreamErrorAndNonObjectBodiesFailOver` |
 | 401 or 403 (bad provider credentials) | Logged at error level; fail over; client gets `502 upstream_auth_failed` if nothing else works | failure | — |
 | 404 (provider doesn't serve the model) | Fail over; `502 upstream_model_not_found` if nothing else works | ignored | — |
 | Other 4xx (400, 413, 422, …) | **Not retried**: the provider's status and JSON body are forwarded unchanged | ignored | `TestUpstreamClientErrorIsForwardedNotRetried` |

@@ -427,10 +427,18 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc 
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_response_too_large",
 			outcome: outUpstreamError, msg: "upstream response exceeds max_response_bytes"})
 	}
-	if !json.Valid(data) {
+	// A success status is not enough: the body gets the same check as a
+	// stream's first event.
+	info := api.InspectChunk(data)
+	switch {
+	case !info.Valid:
 		return g.attemptFailed(t, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
-			outcome: outUpstreamError, msg: "upstream returned an invalid JSON response"})
+			outcome: outUpstreamError, msg: "upstream response is not a valid, non-empty JSON object"})
+	case info.ErrorBody:
+		return g.attemptFailed(t, tk, &failure{result: "error_body", retryable: true, breaker: resilience.Failure,
+			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
+			outcome: outUpstreamError, msg: "upstream returned an error with a success status"})
 	}
 
 	g.m.attempts.With(p.Name, "success").Inc()
@@ -438,7 +446,7 @@ func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc 
 	now := g.now()
 	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
 	st.committed, st.provider, st.upstreamModel, st.price = true, p, t.model, t.price
-	st.usage = api.ResponseUsage(data)
+	st.usage = info.Usage
 	st.respBytes = len(data)
 	tokens := api.EstimateTokens(len(data))
 	if st.usage != nil && st.usage.CompletionTokens > 0 {

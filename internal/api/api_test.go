@@ -121,6 +121,8 @@ func TestInspectChunk(t *testing.T) {
 		{"finish only", `{"choices":[{"finish_reason":"stop"}]}`, ChunkInfo{Valid: true}},
 		{"tool call", `{"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}`, ChunkInfo{Valid: true}},
 		{"malformed", `{"choices":[{"delta":`, ChunkInfo{}},
+		{"plain completion", `{"choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}`,
+			ChunkInfo{Valid: true, HasContent: true, Usage: &Usage{2, 4, 6}}},
 	}
 	for _, c := range cases {
 		got := InspectChunk([]byte(c.in))
@@ -129,16 +131,6 @@ func TestInspectChunk(t *testing.T) {
 			(got.Usage != nil && *got.Usage != *c.want.Usage) {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
-	}
-}
-
-func TestResponseUsage(t *testing.T) {
-	u := ResponseUsage([]byte(`{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}`))
-	if u == nil || u.TotalTokens != 6 {
-		t.Fatalf("usage = %+v", u)
-	}
-	if ResponseUsage([]byte(`{}`)) != nil {
-		t.Fatal("expected nil usage")
 	}
 }
 
