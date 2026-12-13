@@ -156,16 +156,17 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 // request runs out of attempts, budget, or time. Rules:
 //   - a target is skipped (no attempt) while in 429 cooldown, while its
 //     breaker is open, or while its concurrency limit is full;
-//   - moving to a provider not yet tried (failover) happens immediately and
-//     does not spend retry budget;
-//   - re-trying a provider already tried for this request spends one
+//   - moving to a target (provider and model) not yet tried (failover)
+//     happens immediately and does not spend retry budget, even when it is
+//     another model on a provider already tried;
+//   - re-trying a target already tried for this request spends one
 //     retry-budget token and waits a full-jitter backoff;
 //   - a target that answered 401, 403 or 404 is not tried again for this
 //     request: the same call would get the same answer;
 //   - nothing is retried once a byte has been sent to the client.
 func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState) {
 	var last *failure
-	var tried []*provider.Provider
+	var tried []target
 	var minCooldown time.Duration
 	skippedCooldown, skippedOther := 0, 0
 	maxAttempts := g.cfg.Retry.MaxAttempts
@@ -207,8 +208,8 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 				continue
 			}
 			if st.attempts > 0 {
-				if contains(tried, p) {
-					// A retry against a provider that already failed this
+				if wasTried(tried, t) {
+					// A retry against a target that already failed this
 					// request: this is what multiplies load on a struggling
 					// provider, so it is paid for from the retry budget and
 					// delayed by a jittered backoff.
@@ -228,15 +229,15 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 						return
 					}
 				} else {
-					// Failover to a provider not yet tried: immediate and not
-					// budgeted. It adds no load to the failing provider, and
+					// Failover to a target not yet tried: immediate and not
+					// budgeted. It does not repeat the call that failed, and
 					// its amplification is bounded by the target list and
 					// max_attempts.
 					st.failovers++
 					g.m.failovers.With(st.route.name).Inc()
 				}
 			}
-			tried = append(tried, p)
+			tried = append(tried, t)
 			st.attempts++
 			done, f := g.attempt(ctx, w, rc, st, t, tk)
 			p.Sem.Release()
@@ -611,9 +612,10 @@ func retryAfterHeader(d time.Duration) string {
 	return strconv.Itoa(int(math.Ceil(max(d.Seconds(), 1))))
 }
 
-func contains(ps []*provider.Provider, p *provider.Provider) bool {
-	for _, x := range ps {
-		if x == p {
+// wasTried reports whether the same model on the same provider is in tried.
+func wasTried(tried []target, t target) bool {
+	for _, x := range tried {
+		if x.p == t.p && x.model == t.model {
 			return true
 		}
 	}

@@ -20,7 +20,8 @@ import (
 
 // newTwoModelHarness starts one provider "p" serving two models, "a" and
 // "b", each from its own mock (picked by the model in the request body),
-// and a gateway with the aliases "ma" (p/a) and "mb" (p/b).
+// and a gateway with the aliases "ma" (p/a), "mb" (p/b) and "ab" (p/a, then
+// p/b).
 func newTwoModelHarness(t *testing.T, setA func(*mock.Profile), log *slog.Logger) *harness {
 	t.Helper()
 	mocks := map[string]*mock.Server{}
@@ -58,6 +59,7 @@ func newTwoModelHarness(t *testing.T, setA func(*mock.Profile), log *slog.Logger
 	cfg.Models = []config.Model{
 		{Name: "ma", Targets: []config.Target{{Provider: "p", Model: "a"}}},
 		{Name: "mb", Targets: []config.Target{{Provider: "p", Model: "b"}}},
+		{Name: "ab", Targets: []config.Target{{Provider: "p", Model: "a"}, {Provider: "p", Model: "b"}}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("test config invalid: %v", err)
@@ -128,6 +130,30 @@ func TestOtherModelSuccessesDoNotHideHungModel(t *testing.T) {
 	// opens after 5 failures, so later requests to a are not sent.
 	if n := h.mockRequests("a"); n != 5 {
 		t.Fatalf("hung model a reached %d times, want 5", n)
+	}
+}
+
+func TestSecondModelOnSameProviderIsFailover(t *testing.T) {
+	h := newTwoModelHarness(t, func(p *mock.Profile) { p.ErrorRate = 1 }, nil)
+	full := h.gw.budget.Tokens()
+	for i, stream := range []bool{false, true} {
+		resp := h.post(context.Background(), chatBody("ab", stream, ""))
+		model, attempts := resp.Header.Get("X-ModelMesh-Upstream-Model"), resp.Header.Get("X-ModelMesh-Attempts")
+		if discard(resp) != http.StatusOK || model != "b" || attempts != "2" {
+			t.Fatalf("stream=%v: status %d, model %q, attempts %q; want 200 from b after one attempt on a",
+				stream, resp.StatusCode, model, attempts)
+		}
+		if n := h.mockRequests("a"); n != uint64(i+1) {
+			t.Fatalf("stream=%v: model a reached %d times, want %d", stream, n, i+1)
+		}
+	}
+	// Model b is a different target, so moving to it is a failover: no
+	// retry, no backoff and no retry budget, even on the same provider.
+	if r, f := h.gw.m.retries.With("ab").Value(), h.gw.m.failovers.With("ab").Value(); r != 0 || f != 2 {
+		t.Fatalf("retries = %v, failovers = %v; want 0 and 2", r, f)
+	}
+	if got := h.gw.budget.Tokens(); got < full-0.5 {
+		t.Fatalf("retry budget went from %.2f to %.2f; a failover must not spend it", full, got)
 	}
 }
 

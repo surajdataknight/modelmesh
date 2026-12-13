@@ -41,7 +41,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `timeouts.idle_conn` | `"2m"` | Keep-alive idle timeout |
 | `timeouts.shutdown_grace` | `"30s"` | Drain time on SIGTERM |
 | `retry.max_attempts` | `3` | Total upstream attempts per request (1–10) |
-| `retry.base_backoff`, `retry.max_backoff` | `"100ms"`, `"2s"` | Full-jitter backoff, used only when repeating an already-tried provider |
+| `retry.base_backoff`, `retry.max_backoff` | `"100ms"`, `"2s"` | Full-jitter backoff, used only when repeating an already-tried target (the same model on the same provider) |
 | `retry.budget_ratio` | `0.2` | Repeat attempts allowed per request, on average |
 | `retry.budget_min_per_second` | `5` | Retry-budget floor for low traffic |
 | `retry.default_cooldown` | `"1s"` | Cooldown after a 429 without `Retry-After` |

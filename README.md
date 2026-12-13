@@ -130,8 +130,9 @@ described in [docs/configuration.md](docs/configuration.md).
     each provider's answers and its load), `cheapest` (the price of this request), or
     `best` (a quality you set). A provider that has gone silent is tried last
     ([Routing goals](docs/configuration.md#routing-goals)).
-  - Failover to a provider not yet tried is immediate.
-  - Retrying a provider that already failed waits a full-jitter backoff and is limited by
+  - Failover to a target (a model on a provider) not yet tried is immediate, also when
+    it is another model on a provider already tried.
+  - Retrying a target that already failed waits a full-jitter backoff and is limited by
     a retry budget, so a failing provider can't set off a retry storm.
 - **Reliability:**
   - first-token, idle, attempt, and overall request deadlines;
@@ -186,7 +187,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 100 tests (39 of them gateway failure-matrix and lifecycle tests) and 86%
+- **Size:** 101 tests (39 of them gateway failure-matrix and lifecycle tests) and 86%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.

@@ -13,7 +13,7 @@ it, failures arrive in-band and are never retried.
 
 | Failure | Gateway behavior | Breaker | Test |
 |---|---|---|---|
-| 5xx or 408 | Fail over immediately to the next untried target; repeat a target only with backoff and budget | failure | `TestFailoverOn5xxBeforeCommit`, `TestRetriesAreBoundedByMaxAttempts` |
+| 5xx or 408 | Fail over immediately to the next untried target (another model on the same provider counts as untried); repeat a target only with backoff and budget | failure | `TestFailoverOn5xxBeforeCommit`, `TestSecondModelOnSameProviderIsFailover`, `TestRetriesAreBoundedByMaxAttempts` |
 | 429 with `Retry-After` | The provider cools down for `Retry-After` (capped) and is skipped until then; fail over | ignored | `TestRateLimitedProviderCoolsDownAndIsSkipped` |
 | Every target is cooling down | `429 upstream_rate_limited` with `Retry-After` = smallest remaining cooldown | — | `TestAllProvidersRateLimitedReturns429WithRetryAfter` |
 | No answer before `first_token` (streams) | Attempt cancelled (the provider sees the disconnect); fail over | failure | `TestFirstTokenTimeoutFailsOver` |
@@ -25,7 +25,7 @@ it, failures arrive in-band and are never retried.
 | 404 (provider doesn't serve the model) | Fail over; that target is not tried again for this request; `502 upstream_model_not_found` if nothing else works | failure | `TestAuthAndNotFoundAreNotRetriedOnSameTarget` |
 | Other 4xx (400, 413, 422, …) | **Not retried**: the provider's status and JSON body are forwarded unchanged | ignored | `TestUpstreamClientErrorIsForwardedNotRetried` |
 | `max_attempts` reached | Error from the last failure (502 / 504 / 429) | — | `TestRetriesAreBoundedByMaxAttempts` |
-| Retry budget empty | Stops retrying an already-tried provider; failover is unaffected | — | `TestRetryBudgetPreventsRetryStorm`, `TestFailoverDoesNotSpendRetryBudget` |
+| Retry budget empty | Stops retrying an already-tried target; failover is unaffected | — | `TestRetryBudgetPreventsRetryStorm`, `TestFailoverDoesNotSpendRetryBudget` |
 | Breaker open | Target skipped with no attempt; after `open_duration`, one half-open probe. Each model on a provider has its own breaker, so the provider's other models are still tried | — | `TestCircuitBreakerOpensAndRecovers`, `TestHungModelLeavesOtherModelsAvailable`, `TestOtherModelSuccessesDoNotHideHungModel` |
 | Provider at `max_concurrent` | Target skipped with no attempt and no breaker penalty | — | `TestProviderConcurrencyLimitSkipsToNextTarget` |
 | No target can be attempted | `503 no_available_provider`, `Retry-After: 1` | — | (covered by the breaker and concurrency tests) |
