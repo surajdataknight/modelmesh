@@ -386,6 +386,31 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 }
 
+func TestCooldown(t *testing.T) {
+	clk := newClock()
+	c := NewCooldown(clk.Now)
+	if r := c.Remaining(); r != 0 {
+		t.Fatalf("new cooldown: Remaining = %v, want 0", r)
+	}
+	c.Start(5 * time.Second)
+	clk.Advance(2 * time.Second)
+	if r := c.Remaining(); r != 3*time.Second {
+		t.Fatalf("after 2s of 5s: Remaining = %v, want 3s", r)
+	}
+	c.Start(time.Second) // shorter: the running one is kept
+	if r := c.Remaining(); r != 3*time.Second {
+		t.Fatalf("a shorter Start changed it: Remaining = %v, want 3s", r)
+	}
+	c.Start(10 * time.Second) // longer: replaces it
+	if r := c.Remaining(); r != 10*time.Second {
+		t.Fatalf("a longer Start: Remaining = %v, want 10s", r)
+	}
+	clk.Advance(10 * time.Second)
+	if r := c.Remaining(); r != 0 {
+		t.Fatalf("after it ended: Remaining = %v, want 0", r)
+	}
+}
+
 func TestSemaphore(t *testing.T) {
 	s := NewSemaphore(1)
 	if !s.TryAcquire() || s.TryAcquire() {

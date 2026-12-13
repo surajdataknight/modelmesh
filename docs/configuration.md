@@ -44,7 +44,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `retry.base_backoff`, `retry.max_backoff` | `"100ms"`, `"2s"` | Full-jitter backoff, used only when repeating an already-tried target (the same model on the same provider) |
 | `retry.budget_ratio` | `0.2` | Repeat attempts allowed per request, on average |
 | `retry.budget_min_per_second` | `5` | Retry-budget floor for low traffic |
-| `retry.default_cooldown` | `"1s"` | Cooldown after a 429 without `Retry-After` |
+| `retry.default_cooldown` | `"1s"` | Cooldown after a 429 without `Retry-After` (each model on each provider has its own) |
 | `retry.max_cooldown` | `"1m"` | Cap on any `Retry-After` |
 | `breaker.failure_threshold` | `5` | Consecutive failures that open a breaker (each model on each provider has its own) |
 | `breaker.open_duration` | `"10s"` | Time before a half-open probe |

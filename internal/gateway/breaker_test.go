@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/surajdataknight/modelmesh/internal/config"
 	"github.com/surajdataknight/modelmesh/internal/metrics"
@@ -154,6 +155,60 @@ func TestSecondModelOnSameProviderIsFailover(t *testing.T) {
 	}
 	if got := h.gw.budget.Tokens(); got < full-0.5 {
 		t.Fatalf("retry budget went from %.2f to %.2f; a failover must not spend it", full, got)
+	}
+}
+
+func TestRateLimitedModelLeavesOtherModelsAvailable(t *testing.T) {
+	h := newTwoModelHarness(t, func(p *mock.Profile) {
+		p.RateLimitRate = 1
+		p.RetryAfter = config.Duration(5 * time.Second)
+	}, nil)
+	ctx := context.Background()
+	for i := range 2 {
+		resp := h.post(ctx, chatBody("ma", false, ""))
+		if e := decodeError(t, resp); resp.StatusCode != http.StatusTooManyRequests || e.Code != "upstream_rate_limited" {
+			t.Fatalf("model a, request %d: status %d, code %q; want 429 upstream_rate_limited", i, resp.StatusCode, e.Code)
+		}
+	}
+	if n := h.mockRequests("a"); n != 1 {
+		t.Fatalf("model a reached %d times, want 1: it must be skipped while it cools down", n)
+	}
+
+	// Model a's 429 must not cool down model b on the same provider.
+	for _, stream := range []bool{false, true} {
+		resp := h.post(ctx, chatBody("mb", stream, ""))
+		if resp.StatusCode != http.StatusOK {
+			e := decodeError(t, resp)
+			t.Fatalf("model b, stream=%v: status %d, code %q; model a's rate limit must not shut it out",
+				stream, resp.StatusCode, e.Code)
+		}
+		discard(resp)
+	}
+	resp := h.post(ctx, chatBody("ab", false, ""))
+	model, attempts := resp.Header.Get("X-ModelMesh-Upstream-Model"), resp.Header.Get("X-ModelMesh-Attempts")
+	if discard(resp) != http.StatusOK || model != "b" || attempts != "1" {
+		t.Fatalf("alias ab: status %d, model %q, attempts %q; want 200 from b in 1 attempt (a skipped)",
+			resp.StatusCode, model, attempts)
+	}
+	if n := h.mockRequests("a"); n != 1 {
+		t.Fatalf("model a reached %d times, want 1", n)
+	}
+
+	rec := httptest.NewRecorder()
+	h.gw.AdminHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/providers", nil))
+	var status struct {
+		Providers []struct {
+			Cooldowns map[string]float64 `json:"cooldown_seconds"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("/admin/providers: %v\n%s", err, rec.Body.String())
+	}
+	if len(status.Providers) != 1 {
+		t.Fatalf("/admin/providers = %s", rec.Body.String())
+	}
+	if cd := status.Providers[0].Cooldowns; len(cd) != 2 || cd["a"] <= 0 || cd["a"] > 5 || cd["b"] != 0 {
+		t.Fatalf("cooldown_seconds = %v; want a in (0, 5] and b 0", cd)
 	}
 }
 

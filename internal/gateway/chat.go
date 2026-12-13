@@ -187,7 +187,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 				continue
 			}
 			p := t.p
-			if rem := p.CooldownRemaining(); rem > 0 {
+			if rem := t.cd.Remaining(); rem > 0 {
 				g.m.skips.With(p.Name, "cooldown").Inc()
 				skippedCooldown++
 				if minCooldown == 0 || rem < minCooldown {
@@ -323,7 +323,7 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return g.attemptFailed(t, tk, g.statusFailure(p, resp))
+		return g.attemptFailed(t, tk, g.statusFailure(t, resp))
 	}
 	if st.req.Stream {
 		return g.stream(ctx, actx, cancel, w, rc, st, t, tk, resp, wd, pd)
@@ -337,9 +337,11 @@ func (g *Gateway) attemptFailed(t target, tk resilience.Ticket, f *failure) (boo
 	return false, f
 }
 
-// statusFailure classifies a non-2xx upstream response.
-func (g *Gateway) statusFailure(p *provider.Provider, resp *http.Response) *failure {
-	code := resp.StatusCode
+// statusFailure classifies a non-2xx upstream response. A 429 cools down
+// only this target: rate limits are often per model, so the provider's
+// other models are still tried.
+func (g *Gateway) statusFailure(t target, resp *http.Response) *failure {
+	p, code := t.p, resp.StatusCode
 	switch {
 	case code == http.StatusTooManyRequests:
 		d, ok := resilience.ParseRetryAfter(resp.Header.Get("Retry-After"), g.now())
@@ -347,7 +349,7 @@ func (g *Gateway) statusFailure(p *provider.Provider, resp *http.Response) *fail
 			d = g.cfg.Retry.DefaultCooldown.D()
 		}
 		d = min(d, g.cfg.Retry.MaxCooldown.D())
-		p.CoolDown(d)
+		t.cd.Start(d)
 		return &failure{result: "rate_limited", retryable: true, breaker: resilience.Ignore,
 			status: http.StatusTooManyRequests, errType: api.TypeRateLimit, code: "upstream_rate_limited",
 			outcome: outUpstreamLimit, retryAfter: d, msg: "upstream provider rate limited the request"}

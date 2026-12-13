@@ -14,7 +14,7 @@ it, failures arrive in-band and are never retried.
 | Failure | Gateway behavior | Breaker | Test |
 |---|---|---|---|
 | 5xx or 408 | Fail over immediately to the next untried target (another model on the same provider counts as untried); repeat a target only with backoff and budget | failure | `TestFailoverOn5xxBeforeCommit`, `TestSecondModelOnSameProviderIsFailover`, `TestRetriesAreBoundedByMaxAttempts` |
-| 429 with `Retry-After` | The provider cools down for `Retry-After` (capped) and is skipped until then; fail over | ignored | `TestRateLimitedProviderCoolsDownAndIsSkipped` |
+| 429 with `Retry-After` | That target (the model on that provider) cools down for `Retry-After` (capped) and is skipped until then; fail over. Each model on a provider has its own cooldown, so the provider's other models are still tried | ignored | `TestRateLimitedProviderCoolsDownAndIsSkipped`, `TestRateLimitedModelLeavesOtherModelsAvailable` |
 | Every target is cooling down | `429 upstream_rate_limited` with `Retry-After` = smallest remaining cooldown | — | `TestAllProvidersRateLimitedReturns429WithRetryAfter` |
 | No answer before `first_token` (streams) | Attempt cancelled (the provider sees the disconnect); fail over | failure | `TestFirstTokenTimeoutFailsOver` |
 | No answer before `attempt` (non-streaming) | Attempt cancelled; fail over | failure | (same code path as above) |

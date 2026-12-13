@@ -43,7 +43,7 @@ type Gateway struct {
 	reg       *metrics.Registry
 	m         *gwMetrics
 	providers []*provider.Provider
-	breakers  []modelBreaker
+	perModel  []modelState
 	routes    map[string]*route
 	models    []string
 	keys      []*apiKey
@@ -65,17 +65,20 @@ type route struct {
 type target struct {
 	p       *provider.Provider
 	model   string
-	s       *speed              // shared by every route with this provider and model
-	br      *resilience.Breaker // shared the same way
+	s       *speed               // shared by every route with this provider and model
+	br      *resilience.Breaker  // shared the same way
+	cd      *resilience.Cooldown // shared the same way
 	price   config.Price
 	quality int
 }
 
-// modelBreaker is the circuit breaker of one model on one provider.
-type modelBreaker struct {
+// modelState is the circuit breaker and the 429 cooldown of one model on one
+// provider.
+type modelState struct {
 	provider string
 	model    string
 	b        *resilience.Breaker
+	cd       *resilience.Cooldown
 }
 
 type apiKey struct {
@@ -105,12 +108,12 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 
 	byName := map[string]*provider.Provider{}
 	for _, pc := range cfg.Providers {
-		p := provider.New(pc, nil)
+		p := provider.New(pc)
 		byName[pc.Name] = p
 		g.providers = append(g.providers, p)
 	}
 	speeds := map[[2]string]*speed{}
-	breakers := map[[2]string]*resilience.Breaker{}
+	states := map[[2]string]modelState{}
 	for _, mc := range cfg.Models {
 		var targets []target
 		for _, t := range mc.Targets {
@@ -121,9 +124,13 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 			key := [2]string{t.Provider, t.Model}
 			if speeds[key] == nil {
 				speeds[key] = &speed{}
-				breakers[key] = g.newBreaker(t.Provider, t.Model)
+				ms := modelState{provider: t.Provider, model: t.Model, b: g.newBreaker(t.Provider, t.Model),
+					cd: resilience.NewCooldown(nil)}
+				states[key] = ms
+				g.perModel = append(g.perModel, ms)
 			}
-			tg := target{p: p, model: t.Model, s: speeds[key], br: breakers[key], price: cfg.TargetPrice(t)}
+			ms := states[key]
+			tg := target{p: p, model: t.Model, s: speeds[key], br: ms.b, cd: ms.cd, price: cfg.TargetPrice(t)}
 			if t.Quality != nil {
 				tg.quality = *t.Quality
 			}
@@ -161,7 +168,7 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 // available, and their successes do not reset its failure count.
 func (g *Gateway) newBreaker(prov, model string) *resilience.Breaker {
 	c := g.cfg.Breaker
-	b := resilience.NewBreaker(c.FailureThreshold, c.OpenDuration.D(), c.HalfOpenProbes, nil, func(from, to resilience.State) {
+	return resilience.NewBreaker(c.FailureThreshold, c.OpenDuration.D(), c.HalfOpenProbes, nil, func(from, to resilience.State) {
 		g.m.breakerTransitions.With(prov, model, to.String()).Inc()
 		level := slog.LevelWarn
 		if to == resilience.Closed {
@@ -170,8 +177,6 @@ func (g *Gateway) newBreaker(prov, model string) *resilience.Breaker {
 		g.log.Log(context.Background(), level, "circuit breaker transition",
 			"provider", prov, "model", model, "from", from.String(), "to", to.String())
 	})
-	g.breakers = append(g.breakers, modelBreaker{provider: prov, model: model, b: b})
-	return b
 }
 
 // SetReady toggles the readiness endpoint (false during shutdown).
@@ -308,23 +313,24 @@ func (g *Gateway) handleReady(w http.ResponseWriter, _ *http.Request) {
 
 func (g *Gateway) handleProviders(w http.ResponseWriter, _ *http.Request) {
 	type status struct {
-		Name        string            `json:"name"`
-		Breakers    map[string]string `json:"breakers"` // model -> state
-		InFlight    int               `json:"in_flight"`
-		MaxInFlight int               `json:"max_in_flight"`
-		CooldownS   float64           `json:"cooldown_seconds"`
+		Name        string             `json:"name"`
+		Breakers    map[string]string  `json:"breakers"` // model -> state
+		InFlight    int                `json:"in_flight"`
+		MaxInFlight int                `json:"max_in_flight"`
+		Cooldowns   map[string]float64 `json:"cooldown_seconds"` // model -> seconds left
 	}
 	out := make([]status, 0, len(g.providers))
 	for _, p := range g.providers {
-		bs := map[string]string{}
-		for _, mb := range g.breakers {
-			if mb.provider == p.Name {
-				bs[mb.model] = mb.b.State().String()
+		bs, cds := map[string]string{}, map[string]float64{}
+		for _, ms := range g.perModel {
+			if ms.provider == p.Name {
+				bs[ms.model] = ms.b.State().String()
+				cds[ms.model] = ms.cd.Remaining().Seconds()
 			}
 		}
 		out = append(out, status{
 			Name: p.Name, Breakers: bs, InFlight: p.Sem.InUse(),
-			MaxInFlight: p.Sem.Cap(), CooldownS: p.CooldownRemaining().Seconds(),
+			MaxInFlight: p.Sem.Cap(), Cooldowns: cds,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": out, "retry_budget_tokens": g.budget.Tokens()})

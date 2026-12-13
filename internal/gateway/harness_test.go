@@ -214,9 +214,9 @@ func (h *harness) mockRequests(name string) uint64 { return h.mocks[name].Stats(
 // breaker returns the breaker state of one model on one provider.
 func (h *harness) breaker(provider, model string) string {
 	h.t.Helper()
-	for _, mb := range h.gw.breakers {
-		if mb.provider == provider && mb.model == model {
-			return mb.b.State().String()
+	for _, ms := range h.gw.perModel {
+		if ms.provider == provider && ms.model == model {
+			return ms.b.State().String()
 		}
 	}
 	h.t.Fatalf("no breaker for %s/%s", provider, model)

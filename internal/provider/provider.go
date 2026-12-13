@@ -1,6 +1,7 @@
 // Package provider holds one upstream OpenAI-compatible endpoint together
-// with the state the gateway keeps about it: its HTTP transport, its
-// concurrency limit, and its rate-limit cooldown.
+// with the state the gateway keeps about it: its HTTP transport and its
+// concurrency limit. State kept per model (circuit breaker, rate-limit
+// cooldown) lives in the gateway.
 //
 // There is a single concrete type rather than an interface: every MVP
 // upstream speaks the OpenAI dialect. A second dialect adapter will
@@ -13,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/surajdataknight/modelmesh/internal/config"
@@ -29,8 +29,6 @@ type Provider struct {
 	authz     string
 	client    *http.Client
 	transport *http.Transport
-	now       func() time.Time
-	cooldown  atomic.Int64 // unix nanoseconds until which the provider is skipped
 }
 
 // New builds a provider with its own connection pool.
@@ -47,10 +45,7 @@ type Provider struct {
 //   - response deadlines come from per-attempt contexts, not from
 //     Transport.ResponseHeaderTimeout, so streaming and non-streaming
 //     requests can use different budgets.
-func New(cfg config.Provider, now func() time.Time) *Provider {
-	if now == nil {
-		now = time.Now
-	}
+func New(cfg config.Provider) *Provider {
 	tr := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
@@ -71,7 +66,6 @@ func New(cfg config.Provider, now func() time.Time) *Provider {
 		chatURL:   strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions",
 		transport: tr,
 		client:    &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		now:       now,
 	}
 	if cfg.APIKey != "" {
 		p.authz = "Bearer " + cfg.APIKey
@@ -100,27 +94,6 @@ func (p *Provider) Do(ctx context.Context, body []byte, stream bool, requestID s
 	}
 	h.Set("User-Agent", "modelmesh")
 	return p.client.Do(req)
-}
-
-// CoolDown makes the provider ineligible for d (after a 429). An existing
-// longer cooldown is kept.
-func (p *Provider) CoolDown(d time.Duration) {
-	until := p.now().Add(d).UnixNano()
-	for {
-		cur := p.cooldown.Load()
-		if cur >= until || p.cooldown.CompareAndSwap(cur, until) {
-			return
-		}
-	}
-}
-
-// CooldownRemaining returns how long the provider remains in cooldown.
-func (p *Provider) CooldownRemaining() time.Duration {
-	rem := p.cooldown.Load() - p.now().UnixNano()
-	if rem <= 0 {
-		return 0
-	}
-	return time.Duration(rem)
 }
 
 // CloseIdleConnections releases pooled connections (used at shutdown).

@@ -137,7 +137,7 @@ described in [docs/configuration.md](docs/configuration.md).
 - **Reliability:**
   - first-token, idle, attempt, and overall request deadlines;
   - a circuit breaker per model on each provider, with half-open probes;
-  - a provider-wide cooldown on 429, honoring `Retry-After`;
+  - a cooldown on 429 per model on each provider, honoring `Retry-After`;
   - per-provider and global concurrency limits with immediate load shedding;
   - a per-key token bucket.
 - **Streaming:**
@@ -187,7 +187,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 101 tests (39 of them gateway failure-matrix and lifecycle tests) and 86%
+- **Size:** 103 tests (39 of them gateway failure-matrix and lifecycle tests) and 87%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.

@@ -67,8 +67,8 @@ func newMetrics(r *metrics.Registry, g *Gateway) *gwMetrics {
 	r.NewGaugeFunc("modelmesh_breaker_state",
 		"Circuit breaker state per provider and model: 0 closed, 1 half-open, 2 open.", []string{"provider", "model"},
 		func(emit func(float64, ...string)) {
-			for _, mb := range g.breakers {
-				emit(float64(mb.b.State()), mb.provider, mb.model)
+			for _, ms := range g.perModel {
+				emit(float64(ms.b.State()), ms.provider, ms.model)
 			}
 		})
 	r.NewGaugeFunc("modelmesh_provider_inflight",
