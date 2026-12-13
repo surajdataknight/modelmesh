@@ -63,6 +63,7 @@ type reqState struct {
 type failure struct {
 	result     string // upstream attempt result label
 	retryable  bool
+	noRepeat   bool // the same target would fail the same way; others may not
 	breaker    resilience.Result
 	status     int
 	errType    string
@@ -159,6 +160,8 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 //     does not spend retry budget;
 //   - re-trying a provider already tried for this request spends one
 //     retry-budget token and waits a full-jitter backoff;
+//   - a target that answered 401, 403 or 404 is not tried again for this
+//     request: the same call would get the same answer;
 //   - nothing is retried once a byte has been sent to the client.
 func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState) {
 	var last *failure
@@ -167,16 +170,20 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 	skippedCooldown, skippedOther := 0, 0
 	maxAttempts := g.cfg.Retry.MaxAttempts
 	targets := g.order(st)
+	spent := make([]bool, len(targets)) // targets not to try again
 
 	for st.attempts < maxAttempts {
 		progressed := false
-		for _, t := range targets {
+		for i, t := range targets {
 			if st.attempts >= maxAttempts {
 				break
 			}
 			if ctx.Err() != nil {
 				g.writeFailure(w, rc, st, g.contextFailure(ctx, ctx))
 				return
+			}
+			if spent[i] {
+				continue
 			}
 			p := t.p
 			if rem := p.CooldownRemaining(); rem > 0 {
@@ -241,6 +248,9 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 			if !f.retryable {
 				g.writeFailure(w, rc, st, f)
 				return
+			}
+			if f.noRepeat {
+				spent[i] = true
 			}
 		}
 		if !progressed {
@@ -346,11 +356,11 @@ func (g *Gateway) statusFailure(p *provider.Provider, resp *http.Response) *fail
 			outcome: outUpstreamError, msg: "upstream provider returned HTTP " + strconv.Itoa(code)}
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		g.log.Error("upstream rejected provider credentials", "provider", p.Name, "status", code)
-		return &failure{result: "auth_error", retryable: true, breaker: resilience.Failure,
+		return &failure{result: "auth_error", retryable: true, noRepeat: true, breaker: resilience.Failure,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_auth_failed",
 			outcome: outUpstreamError, msg: "upstream provider rejected the gateway's credentials"}
 	case code == http.StatusNotFound:
-		return &failure{result: "not_found", retryable: true, breaker: resilience.Ignore,
+		return &failure{result: "not_found", retryable: true, noRepeat: true, breaker: resilience.Failure,
 			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_model_not_found",
 			outcome: outUpstreamError, msg: "upstream provider does not serve the configured model"}
 	case code >= 400:

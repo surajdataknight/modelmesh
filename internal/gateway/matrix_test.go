@@ -547,6 +547,52 @@ func TestUpstreamClientErrorIsForwardedNotRetried(t *testing.T) {
 	}
 }
 
+func TestAuthAndNotFoundAreNotRetriedOnSameTarget(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"401", http.StatusUnauthorized, "upstream_auth_failed"},
+		{"403", http.StatusForbidden, "upstream_auth_failed"},
+		{"404", http.StatusNotFound, "upstream_model_not_found"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.ErrorRate = 1; p.ErrorStatus = c.status }}, healthy("b")},
+				func(cfg *config.Config) { cfg.Breaker.FailureThreshold = 3 })
+
+			// The same provider and model would answer the same way, so one
+			// attempt is all it gets.
+			for i, stream := range []bool{false, true} {
+				resp := h.post(context.Background(), chatBody("a-only", stream, ""))
+				if e := decodeError(t, resp); resp.StatusCode != 502 || e.Code != c.code {
+					t.Fatalf("stream=%v status=%d err=%+v", stream, resp.StatusCode, e)
+				}
+				if n := h.mockRequests("a"); n != uint64(i+1) {
+					t.Fatalf("stream=%v: a got %d requests, want %d (no retry)", stream, n, i+1)
+				}
+			}
+			if v := h.gw.m.retries.With("a-only").Value(); v != 0 {
+				t.Fatalf("retries = %v, want 0", v)
+			}
+
+			// Another target can still answer.
+			resp := h.post(context.Background(), chatBody("m", false, ""))
+			resp.Body.Close()
+			if resp.StatusCode != 200 || resp.Header.Get("X-ModelMesh-Provider") != "b" || resp.Header.Get("X-ModelMesh-Attempts") != "2" {
+				t.Fatalf("status=%d headers=%v", resp.StatusCode, resp.Header)
+			}
+
+			// The third failure opens the breaker, so a bad key or model name
+			// is not tried on every request.
+			if s := h.breaker("a", "mock-small"); s != "open" {
+				t.Fatalf("breaker after 3 failures = %s, want open", s)
+			}
+		})
+	}
+}
+
 func TestCircuitBreakerOpensAndRecovers(t *testing.T) {
 	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.ErrorRate = 1 }}, healthy("b")}, func(c *config.Config) {
 		c.Breaker.FailureThreshold = 2
