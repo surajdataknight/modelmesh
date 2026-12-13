@@ -122,12 +122,14 @@ curl 'http://127.0.0.1:9090/debug/pprof/goroutine?debug=1' | head    # goroutine
 
 ## Shutdown
 
-Send SIGTERM. Readiness turns 503, the listener closes, and in-flight requests have
-`timeouts.shutdown_grace` to finish. Streams still open after that receive a
-`gateway_shutdown` error event. A second SIGTERM exits immediately.
+Send SIGTERM. For `timeouts.shutdown_delay` (default 5 s), `/readyz` answers 503 while
+requests are still accepted, so a load balancer can see it and stop sending traffic.
+Then the listener closes, and in-flight requests have `timeouts.shutdown_grace` to
+finish. Streams still open after that receive a `gateway_shutdown` error event. A second
+SIGTERM exits immediately.
 
 In a container, the runtime must wait longer than that before it kills the process:
-`shutdown_grace`, plus up to 3 seconds to send the final events and close the admin
-listener. Docker's default wait is shorter, so long streams would be cut.
+`shutdown_delay` plus `shutdown_grace`, plus up to 3 seconds to send the final events and
+close the admin listener. Docker's default wait is shorter, so long streams would be cut.
 `docker-compose.yml` sets `stop_grace_period: 40s`; with `docker run`, pass
-`--stop-timeout 40` (more if you raise `shutdown_grace`).
+`--stop-timeout 40` (more if you raise `shutdown_delay` or `shutdown_grace`).

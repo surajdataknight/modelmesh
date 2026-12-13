@@ -66,7 +66,7 @@ data: {"error":{"message":"upstream stream stalled","type":"timeout_error","para
 
 | Event | Behavior | Test |
 |---|---|---|
-| SIGTERM with streams in flight | `/readyz` turns 503; listener closes; streams finish within `shutdown_grace` | `TestGracefulShutdownDrainsInFlightStreams` |
+| SIGTERM with streams in flight | `/readyz` answers 503 for `shutdown_delay` while requests are still served; then the listener closes; streams finish within `shutdown_grace` | `TestReadinessAnswers503BeforeListenerCloses`, `TestGracefulShutdownDrainsInFlightStreams` |
 | Streams longer than every server timeout | Unaffected: only per-write and idle deadlines apply | `TestLongStreamOutlivesServerTimeouts` |
 | Plain answer or error that takes longer than `client_write` to arrive | Still sent: `client_write` limits each write, not the wait for the provider | `TestSlowNonStreamAnswerOutlivesClientWrite`, `TestLateErrorAnswerOutlivesClientWrite` |
 | Many requests across all failure modes | Goroutine count returns to baseline (7 → 7) | `TestNoGoroutineLeaksAcrossFailureModes` |

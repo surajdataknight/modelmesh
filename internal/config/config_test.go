@@ -74,6 +74,22 @@ func TestValidateReportsAllProblems(t *testing.T) {
 	}
 }
 
+func TestShutdownDelay(t *testing.T) {
+	keys := env(map[string]string{"MODELMESH_API_KEYS": "sk-test-local-key"})
+	cfg, err := Parse([]byte(minimal), keys)
+	if err != nil || cfg.Timeouts.ShutdownDelay.D() != 5*time.Second {
+		t.Fatalf("default shutdown_delay = %v, err %v; want 5s", cfg.Timeouts.ShutdownDelay.D(), err)
+	}
+	raw := strings.Replace(minimal, "{", `{"timeouts": {"shutdown_delay": "0s"},`, 1)
+	if _, err := Parse([]byte(raw), keys); err != nil {
+		t.Fatalf("shutdown_delay 0s must be valid: %v", err)
+	}
+	raw = strings.Replace(minimal, "{", `{"timeouts": {"shutdown_delay": "-1s"},`, 1)
+	if _, err := Parse([]byte(raw), keys); err == nil || !strings.Contains(err.Error(), "timeouts.shutdown_delay: must not be negative") {
+		t.Fatalf("negative shutdown_delay: err = %v", err)
+	}
+}
+
 func TestAuthNoneMustBeExplicit(t *testing.T) {
 	raw := strings.Replace(minimal, "{", `{"auth": {"mode": "none"},`, 1)
 	if _, err := Parse([]byte(raw), env(nil)); err != nil {

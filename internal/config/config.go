@@ -121,6 +121,11 @@ type Timeouts struct {
 	IdleConn Duration `json:"idle_conn"`
 	// ShutdownGrace is how long in-flight requests may drain on shutdown.
 	ShutdownGrace Duration `json:"shutdown_grace"`
+	// ShutdownDelay is how long, on shutdown, /readyz answers 503 while
+	// requests are still accepted, before the listener closes and
+	// ShutdownGrace starts. It gives a load balancer time to see the 503
+	// and stop sending traffic. 0 closes the listener at once.
+	ShutdownDelay Duration `json:"shutdown_delay"`
 }
 
 // Retry configures retries and failover.
@@ -279,6 +284,7 @@ func Defaults() Config {
 			ReadHeader:    Duration(10 * time.Second),
 			IdleConn:      Duration(2 * time.Minute),
 			ShutdownGrace: Duration(30 * time.Second),
+			ShutdownDelay: Duration(5 * time.Second),
 		},
 		Retry: Retry{
 			MaxAttempts:        3,
@@ -459,6 +465,9 @@ func (c *Config) Validate() error {
 		if d <= 0 {
 			add("timeouts.%s: must be positive", name)
 		}
+	}
+	if t.ShutdownDelay < 0 {
+		add("timeouts.shutdown_delay: must not be negative")
 	}
 
 	r := c.Retry

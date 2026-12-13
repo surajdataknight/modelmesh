@@ -255,6 +255,51 @@ func TestGracefulShutdownDrainsInFlightStreams(t *testing.T) {
 	}
 }
 
+func TestReadinessAnswers503BeforeListenerCloses(t *testing.T) {
+	// For shutdown_delay after shutdown starts, /readyz must answer 503 on
+	// new connections while requests are still served, so a load balancer
+	// can see it; only then may the listener close.
+	h := newHarness(t, []mockSpec{healthy("a")}, func(c *config.Config) {
+		c.Timeouts.ShutdownDelay = config.Duration(time.Second)
+	})
+	srv, base, served := startServer(t, h)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	ready := func() (int, error) {
+		resp, err := client.Get(base + "/readyz")
+		if err != nil {
+			return 0, err
+		}
+		return discard(resp), nil
+	}
+	if code, err := ready(); err != nil || code != http.StatusOK {
+		t.Fatalf("/readyz before shutdown: status %d, err %v", code, err)
+	}
+
+	start := time.Now()
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- srv.Shutdown(context.Background()) }()
+	eventually(t, "readiness turned off", func() bool { return !h.gw.ready.Load() })
+	if code, err := ready(); err != nil || code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz during shutdown: status %d, err %v; want 503 before the listener closes", code, err)
+	}
+	if code := discard(postTo(t, client, base, chatBody("a-only", false, ""))); code != http.StatusOK {
+		t.Fatalf("request during shutdown_delay: status %d, want 200", code)
+	}
+
+	if err := <-shutdownErr; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if el := time.Since(start); el < time.Second {
+		t.Fatalf("Shutdown returned after %v, before shutdown_delay (1s) ended", el)
+	}
+	if err := <-served; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if _, err := net.DialTimeout("tcp", strings.TrimPrefix(base, "http://"), 200*time.Millisecond); err == nil {
+		t.Fatal("listener still accepting after shutdown")
+	}
+}
+
 func TestShutdownGraceExpiryEndsStreamsWithErrorEvent(t *testing.T) {
 	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.TokensPerSecond = 10; p.OutputTokens = 10_000 }}},
 		func(c *config.Config) { c.Timeouts.ShutdownGrace = config.Duration(200 * time.Millisecond) })

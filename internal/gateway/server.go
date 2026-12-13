@@ -91,7 +91,9 @@ func (s *Server) Listen() (public, admin net.Listener, err error) {
 }
 
 // Shutdown drains the gateway:
-//  1. readiness turns false;
+//  1. readiness turns false: for timeouts.shutdown_delay /readyz answers 503
+//     while new requests are still accepted, so a load balancer can see it
+//     and stop sending traffic before the listener goes away;
 //  2. listeners close and idle keep-alive connections are dropped;
 //  3. in-flight requests, including streams, get the grace period to finish;
 //  4. whatever is still running is cancelled with errShutdown, which makes
@@ -99,6 +101,14 @@ func (s *Server) Listen() (public, admin net.Listener, err error) {
 //     moment to write it before connections are closed.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.g.SetReady(false)
+	if d := s.g.cfg.Timeouts.ShutdownDelay.D(); d > 0 {
+		t := time.NewTimer(d)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+		}
+		t.Stop()
+	}
 	grace := s.g.cfg.Timeouts.ShutdownGrace.D()
 	graceCtx, cancel := context.WithTimeout(ctx, grace)
 	defer cancel()

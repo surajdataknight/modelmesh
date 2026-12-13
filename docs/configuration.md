@@ -40,6 +40,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `timeouts.read_header` | `"10s"` | Reading request headers |
 | `timeouts.idle_conn` | `"2m"` | Keep-alive idle timeout |
 | `timeouts.shutdown_grace` | `"30s"` | Drain time on SIGTERM |
+| `timeouts.shutdown_delay` | `"5s"` | On SIGTERM, how long `/readyz` answers 503 while requests are still accepted, before the listener closes and `shutdown_grace` starts. `0` closes the listener at once. |
 | `retry.max_attempts` | `3` | Total upstream attempts per request (1–10) |
 | `retry.base_backoff`, `retry.max_backoff` | `"100ms"`, `"2s"` | Full-jitter backoff, used only when repeating an already-tried target (the same model on the same provider) |
 | `retry.budget_ratio` | `0.2` | Repeat attempts allowed per request, on average |
@@ -135,7 +136,9 @@ from disk took 30 s on a test machine, and `configs/ollama.json` uses 120 s.
 
 ## Deployment notes
 
-- Behind a load balancer, use `/readyz` for readiness and `/healthz` for liveness.
+- Behind a load balancer, use `/readyz` for readiness and `/healthz` for liveness. Keep
+  `timeouts.shutdown_delay` longer than the load balancer takes to act on a failed
+  readiness check (its check interval times the failures it waits for).
 - Under a container memory limit, consider setting `GOMEMLIMIT` a little below the limit.
   At thousands of open streams, memory is mostly goroutine stacks and garbage-collector
   headroom (see `docs/benchmarks.md`).

@@ -48,6 +48,7 @@ func testConfig() *config.Config {
 	t.ClientWrite = config.Duration(300 * time.Millisecond)
 	t.Request = config.Duration(10 * time.Second)
 	t.ShutdownGrace = config.Duration(2 * time.Second)
+	t.ShutdownDelay = 0
 	cfg.Retry.BaseBackoff = config.Duration(5 * time.Millisecond)
 	cfg.Retry.MaxBackoff = config.Duration(20 * time.Millisecond)
 	return &cfg

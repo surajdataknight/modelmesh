@@ -90,7 +90,8 @@ func run() error {
 	case <-ctx.Done():
 	}
 	stop() // a second signal now terminates immediately
-	log.Info("shutdown started", "grace", cfg.Timeouts.ShutdownGrace.D().String())
+	log.Info("shutdown started", "delay", cfg.Timeouts.ShutdownDelay.D().String(),
+		"grace", cfg.Timeouts.ShutdownGrace.D().String())
 	if err := srv.Shutdown(context.Background()); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
