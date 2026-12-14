@@ -114,6 +114,12 @@ fail, slow (first token after 3 s) or hang.
 `fast` is a model alias defined in `configs/local.json`: requests go to mock-a (`:9001`)
 first and fail over to mock-b (`:9002`).
 
+Below, three clients stream requests to `fast` while Fail is pressed on mock-a's page:
+mock-b takes over every answer, every request still succeeds, and mock-a's breaker opens.
+After Healthy, mock-a answers again once its breaker lets a probe through (2× speed).
+
+![mock-a's page with Fail pressed above the gateway status page, where answers move from mock-a to mock-b and back](docs/failover.gif)
+
 The same setup runs in containers with Docker Compose, and the `curl` commands above work
 unchanged:
 
