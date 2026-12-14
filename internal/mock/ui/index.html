@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Break mockllm</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --text: #191919;
+    --muted: #666666;
+    --line: #e5e5e5;
+    --good: #0aac23;
+    --warning: #fbb315;
+    --critical: #dc3c3d;
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #191919; --text: #efefef; --muted: #9c9c9c; --line: #383838; }
+  }
+  body { margin: 24px; background: var(--bg); color: var(--text); }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  .muted { color: var(--muted); margin: 4px 0 0; }
+  .buttons, .tiles { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+  button {
+    font: inherit; color: inherit; text-align: left; cursor: pointer; width: 200px;
+    display: flex; flex-direction: column; justify-content: flex-start;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
+  }
+  button[aria-pressed="true"] { border: 2px solid var(--text); padding: 9px 13px; }
+  button b { display: block; font-size: 16px; }
+  button span { display: block; color: var(--muted); }
+  #now { font-size: 16px; margin: 16px 0 0; }
+  .tiles div { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; min-width: 120px; }
+  .tiles span { display: block; }
+  .tiles .value { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .badge::before {
+    content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px;
+    vertical-align: middle;
+  }
+  .good::before { background: var(--good); }
+  .warning::before { background: var(--warning); }
+  .critical::before { background: var(--critical); }
+</style>
+<script src="break.js" defer></script>
+</head>
+<body>
+<h1>Break mockllm <span id="host"></span></h1>
+<p class="muted">Each button changes how this mock provider answers, at once. Watch the gateway react on its status
+page (admin listener, <a href="http://localhost:9090/">localhost:9090</a> by default).</p>
+
+<div class="buttons">
+  <button type="button" value="none"><b class="badge good">Healthy</b><span>Answers as it did at start</span></button>
+  <button type="button" value="fail"><b class="badge critical">Fail</b><span>An error for every request</span></button>
+  <button type="button" value="slow"><b class="badge warning">Slow</b><span>First token after 3 s</span></button>
+  <button type="button" value="hang"><b class="badge critical">Hang</b><span>Never answers</span></button>
+</div>
+<p id="now">Loading</p>
+
+<h2>Since start</h2>
+<p id="updated" class="muted">Loading</p>
+<div class="tiles">
+  <div><span class="muted">Requests</span><span id="t-requests" class="value">-</span></div>
+  <div><span class="muted">In flight</span><span id="t-active" class="value">-</span></div>
+  <div><span class="muted">Answered</span><span id="t-completed" class="value">-</span></div>
+  <div><span class="muted">Errors sent</span><span id="t-errors" class="value">-</span></div>
+  <div><span class="muted">Hung</span><span id="t-hangs" class="value">-</span></div>
+  <div><span class="muted">Abandoned by the caller</span><span id="t-cancelled" class="value">-</span></div>
+</div>
+</body>
+</html>

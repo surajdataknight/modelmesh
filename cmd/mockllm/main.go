@@ -6,6 +6,9 @@
 // The profile can be changed while running:
 //
 //	curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":0.5}'
+//
+// or with the buttons of its page, http://localhost:9001/ (healthy, fail,
+// slow, hang).
 package main
 
 import (

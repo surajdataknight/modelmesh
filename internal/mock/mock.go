@@ -4,23 +4,32 @@
 //
 // The mock speaks the real wire format over real HTTP; it is not an
 // in-process stub. Its behavior is described by a Profile that can be set at
-// startup or changed at runtime through PUT /_mock/profile.
+// startup or changed at runtime through PUT /_mock/profile, PUT /_mock/fault
+// or the buttons of the page it serves at /.
 package mock
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/surajdataknight/modelmesh/internal/config"
 )
+
+// page is the page with the fault buttons, served at /.
+//
+//go:embed ui/index.html ui/break.js
+var page embed.FS
 
 // Profile describes latency and fault behavior. Rates are probabilities in
 // [0,1]. Pre-response faults (hang, rate limit, error) are mutually
@@ -86,6 +95,19 @@ func (p Profile) Validate() error {
 	return nil
 }
 
+// faults are the presets behind PUT /_mock/fault and the page's buttons. Each
+// is applied to the startup profile, so they never stack and "none" restores
+// it.
+var faults = []struct {
+	name string
+	set  func(*Profile)
+}{
+	{"none", func(*Profile) {}},
+	{"fail", func(p *Profile) { p.HangRate, p.RateLimitRate, p.ErrorRate = 0, 0, 1 }},
+	{"slow", func(p *Profile) { p.TTFT = config.Duration(3 * time.Second) }},
+	{"hang", func(p *Profile) { p.HangRate, p.RateLimitRate, p.ErrorRate = 1, 0, 0 }},
+}
+
 // Stats are cumulative counters, exposed at GET /_mock/stats.
 type Stats struct {
 	Requests  uint64 `json:"requests"`
@@ -104,6 +126,7 @@ type Stats struct {
 // Server is the mock provider. It is safe for concurrent use.
 type Server struct {
 	profile atomic.Pointer[Profile]
+	start   Profile
 	seq     atomic.Uint64
 	mux     *http.ServeMux
 
@@ -125,7 +148,7 @@ func New(p Profile) (*Server, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Server{mux: http.NewServeMux()}
+	s := &Server{mux: http.NewServeMux(), start: p}
 	s.profile.Store(&p)
 	s.mux.HandleFunc("POST /v1/chat/completions", s.chat)
 	s.mux.HandleFunc("GET /v1/models", s.models)
@@ -135,6 +158,14 @@ func New(p Profile) (*Server, error) {
 	s.mux.HandleFunc("GET /_mock/stats", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.Stats())
 	})
+	s.mux.HandleFunc("GET /_mock/fault", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"fault": s.fault()})
+	})
+	s.mux.HandleFunc("PUT /_mock/fault", s.putFault)
+	ui, _ := fs.Sub(page, "ui")
+	files := http.FileServerFS(ui)
+	s.mux.Handle("GET /{$}", files)
+	s.mux.Handle("GET /break.js", files)
 	return s, nil
 }
 
@@ -180,6 +211,50 @@ func (s *Server) putProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// fault names the preset the current profile matches, or "custom".
+func (s *Server) fault() string {
+	cur := s.Profile()
+	for _, f := range faults {
+		p := s.start
+		f.set(&p)
+		if p == cur {
+			return f.name
+		}
+	}
+	return "custom"
+}
+
+// setFault replaces the profile with the startup profile plus the named preset.
+func (s *Server) setFault(name string) error {
+	names := make([]string, 0, len(faults))
+	for _, f := range faults {
+		if f.name == name {
+			p := s.start
+			f.set(&p)
+			return s.SetProfile(p)
+		}
+		names = append(names, f.name)
+	}
+	return fmt.Errorf("fault must be one of %s", strings.Join(names, ", "))
+}
+
+func (s *Server) putFault(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Fault string `json:"fault"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	if err := s.setFault(body.Fault); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"fault": body.Fault})
 }
 
 func (s *Server) models(w http.ResponseWriter, _ *http.Request) {

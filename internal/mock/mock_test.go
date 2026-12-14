@@ -246,6 +246,119 @@ func TestProfileEndpoint(t *testing.T) {
 	}
 }
 
+// do sends one request and returns its status and body.
+func do(t *testing.T, method, url, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(b)
+}
+
+func TestFaultPresetsDoNotStack(t *testing.T) {
+	s, ts := newMock(t, func(p *Profile) { p.TTFT = config.Duration(20 * time.Millisecond) })
+	start := s.Profile()
+	for _, c := range []struct {
+		fault string
+		ok    func(Profile) bool
+	}{
+		{"fail", func(p Profile) bool { return p.ErrorRate == 1 && p.HangRate == 0 && p.TTFT == start.TTFT }},
+		{"hang", func(p Profile) bool { return p.HangRate == 1 && p.ErrorRate == 0 && p.TTFT == start.TTFT }},
+		{"slow", func(p Profile) bool { return p.TTFT.D() == 3*time.Second && p.HangRate == 0 && p.ErrorRate == 0 }},
+		{"fail", func(p Profile) bool { return p.ErrorRate == 1 && p.TTFT == start.TTFT }},
+		{"none", func(p Profile) bool { return p == start }},
+	} {
+		if code, body := do(t, http.MethodPut, ts.URL+"/_mock/fault", `{"fault":"`+c.fault+`"}`); code != 200 {
+			t.Fatalf("PUT %s: %d %s", c.fault, code, body)
+		}
+		if p := s.Profile(); !c.ok(p) {
+			t.Errorf("after %s: profile %+v", c.fault, p)
+		}
+		if _, body := do(t, http.MethodGet, ts.URL+"/_mock/fault", ""); !strings.Contains(body, `"fault":"`+c.fault+`"`) {
+			t.Errorf("after %s: GET /_mock/fault = %s", c.fault, body)
+		}
+	}
+}
+
+func TestFaultCustomAndUnknown(t *testing.T) {
+	s, ts := newMock(t, nil)
+	if code, _ := do(t, http.MethodPut, ts.URL+"/_mock/profile", `{"error_rate":0.5}`); code != 200 {
+		t.Fatalf("PUT profile: %d", code)
+	}
+	if _, body := do(t, http.MethodGet, ts.URL+"/_mock/fault", ""); !strings.Contains(body, `"fault":"custom"`) {
+		t.Errorf("GET /_mock/fault = %s, want custom", body)
+	}
+	before := s.Profile()
+	for _, body := range []string{`{"fault":"melt"}`, `{"fault":"fail","rate":1}`, `fail`} {
+		if code, _ := do(t, http.MethodPut, ts.URL+"/_mock/fault", body); code != 400 {
+			t.Errorf("PUT %s: %d, want 400", body, code)
+		}
+	}
+	if s.Profile() != before {
+		t.Errorf("profile changed by a bad PUT: %+v", s.Profile())
+	}
+}
+
+func TestFaultsBreakAndHeal(t *testing.T) {
+	s, ts := newMock(t, nil)
+	const body = `{"model":"mock-small","messages":[{"role":"user","content":"hi"}]}`
+	send := func(fault string, wait time.Duration) (int, error) {
+		t.Helper()
+		if code, _ := do(t, http.MethodPut, ts.URL+"/_mock/fault", `{"fault":"`+fault+`"}`); code != 200 {
+			t.Fatalf("PUT %s: %d", fault, code)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		resp, err := post(t, ctx, ts.URL, body)
+		if err != nil {
+			return 0, err
+		}
+		resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+	if code, err := send("fail", time.Second); err != nil || code != 503 {
+		t.Errorf("fail: %d %v, want 503", code, err)
+	}
+	if _, err := send("hang", 100*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("hang: %v, want a timeout", err)
+	}
+	if code, err := send("none", time.Second); err != nil || code != 200 {
+		t.Errorf("none: %d %v, want 200", code, err)
+	}
+	if st := s.Stats(); st.Errors != 1 || st.Hangs != 1 || st.Completed != 1 {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+func TestPage(t *testing.T) {
+	_, ts := newMock(t, nil)
+	code, page := do(t, http.MethodGet, ts.URL+"/", "")
+	if code != 200 || !strings.Contains(page, "<title>Break mockllm</title>") {
+		t.Fatalf("GET /: %d", code)
+	}
+	for _, f := range faults {
+		if !strings.Contains(page, `value="`+f.name+`"`) {
+			t.Errorf("page has no button for %q", f.name)
+		}
+	}
+	if code, js := do(t, http.MethodGet, ts.URL+"/break.js", ""); code != 200 || !strings.HasPrefix(js, "// @ts-check") {
+		t.Errorf("GET /break.js: %d", code)
+	}
+	if code, _ := do(t, http.MethodGet, ts.URL+"/jsconfig.json", ""); code != 404 {
+		t.Errorf("GET /jsconfig.json: %d, want 404", code)
+	}
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

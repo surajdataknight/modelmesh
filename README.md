@@ -108,6 +108,8 @@ curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":1}'   # break provide
 
 Open http://localhost:9090/ to watch it: the status page shows each breaker, the failover
 counts, a chart of the last minute and the last 50 requests, refreshed every second.
+To break mock-a with a button instead of `curl`, open http://localhost:9001/: healthy,
+fail, slow (first token after 3 s) or hang.
 
 `fast` is a model alias defined in `configs/local.json`: requests go to mock-a (`:9001`)
 first and fail over to mock-b (`:9002`).

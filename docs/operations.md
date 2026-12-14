@@ -19,6 +19,12 @@ curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":0.3}'
 curl localhost:9001/_mock/stats
 ```
 
+Or open the mock's own page, http://127.0.0.1:9001/: its buttons switch it between
+healthy, fail (an HTTP error for every request), slow (first token after 3 s) and hang
+(never answers), each applied to the profile it started with, and it shows the counters
+of `/_mock/stats`. `PUT /_mock/fault` with `{"fault":"hang"}` (or `none`, `fail`, `slow`)
+does the same from a script.
+
 Watch it live on the status page at http://127.0.0.1:9090/ (admin listener): each
 model's circuit breaker and 429 cooldown, in-flight calls per provider, the retry budget,
 request and failover counts per model, a chart of the last minute (answers per second
