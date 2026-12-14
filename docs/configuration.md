@@ -19,7 +19,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | Field | Default | Meaning |
 |---|---|---|
 | `listen` | `":8080"` | Public listener |
-| `admin_listen` | `"127.0.0.1:9090"` | Metrics, pprof, provider status. `""` disables it. A warning is logged if it is not loopback. |
+| `admin_listen` | `"127.0.0.1:9090"` | Metrics, pprof, provider and request status, the status page. `""` disables it. A warning is logged if it is not loopback. |
 | `log_level` | `"info"` | `debug`, `info`, `warn`, or `error`. At `info`, one JSON access-log line per request (no prompts or responses). |
 | `hide_upstream` | `false` | `true` keeps clients from learning which provider and upstream model answered: no `X-ModelMesh-Provider` and `X-ModelMesh-Upstream-Model` headers, the answer's `model` set to the alias the client sent, and a provider's 4xx body or in-stream error event replaced by the gateway's own error (same status). Other fields a provider puts in its answers, such as `id` and `system_fingerprint`, still pass. Logs and metrics still name the provider. Each answer and stream event is decoded and re-encoded (keys sorted): about 6 µs per event, measured, against about 0.6 µs to inspect it. |
 | `tls.cert_file`, `tls.key_file` | — | Enable HTTPS on the public listener |

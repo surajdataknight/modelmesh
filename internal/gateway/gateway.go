@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/pprof"
@@ -52,6 +53,7 @@ type Gateway struct {
 	budget    *resilience.RetryBudget
 	ready     atomic.Bool
 	active    sync.WaitGroup
+	recent    recentRequests
 	now       func() time.Time
 }
 
@@ -200,12 +202,18 @@ func (g *Gateway) Handler() http.Handler {
 	return g.withRequestContext(mux)
 }
 
-// AdminHandler serves metrics, pprof, and provider status. It must only be
-// bound to a trusted interface (loopback by default).
+// AdminHandler serves metrics, pprof, provider and request status, and the
+// status page. It must only be bound to a trusted interface (loopback by
+// default).
 func (g *Gateway) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", g.reg.Handler())
 	mux.HandleFunc("GET /admin/providers", g.handleProviders)
+	mux.HandleFunc("GET /admin/requests", g.handleRequests)
+	page, _ := fs.Sub(statusPage, "ui")
+	files := http.FileServerFS(page)
+	mux.Handle("GET /{$}", files)
+	mux.Handle("GET /status.js", files)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

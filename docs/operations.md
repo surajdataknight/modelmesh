@@ -19,6 +19,12 @@ curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":0.3}'
 curl localhost:9001/_mock/stats
 ```
 
+Watch it live on the status page at http://127.0.0.1:9090/ (admin listener): each
+model's circuit breaker and 429 cooldown, in-flight calls per provider, the retry budget,
+request and failover counts per model, a chart of the last minute (answers per second
+by provider, failed requests per second), and the last 50 requests. It reads
+`/admin/providers` and `/admin/requests` ([api.md](api.md)).
+
 ### With a real local model (optional)
 
 [Ollama](https://ollama.com) serves an OpenAI-compatible API on `:11434/v1`.
@@ -107,7 +113,8 @@ curl 'http://127.0.0.1:9090/debug/pprof/goroutine?debug=1' | head    # goroutine
   or forwarded) all have limits.
 - **Abuse limits.** There is a per-key token bucket, a global concurrency limit with
   immediate shedding, and per-provider concurrency limits.
-- **Admin isolation.** Metrics, pprof, and provider status are on a separate listener
+- **Admin isolation.** Metrics, pprof, provider and request status, and the status page
+  are on a separate listener
   bound to `127.0.0.1` by default; a warning is logged otherwise.
 - **TLS.** Optional native TLS (`tls.cert_file`, `tls.key_file`). Otherwise bind to
   localhost or terminate TLS in front of the gateway.

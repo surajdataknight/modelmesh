@@ -24,8 +24,10 @@ Admin listener (`admin_listen`, loopback by default):
 
 | Path | Purpose |
 |---|---|
+| `GET /` | Status page: the two endpoints below, drawn as tables and refreshed every second |
 | `GET /metrics` | Prometheus metrics |
 | `GET /admin/providers` | Per provider: breaker state of each model (`breakers`), seconds left in each model's 429 cooldown (`cooldown_seconds`), in-flight requests; retry-budget balance |
+| `GET /admin/requests` | Per configured model since start: requests, successes, retries, failovers (`models`, from the same counters as `/metrics`); per configured provider since start: answers given (`answers`); the last 50 finished requests, newest first (`requests`: model, outcome, status, provider, attempts, retries, failovers, time to first byte, duration, tokens, cost, error code; never prompt or answer text) |
 | `/debug/pprof/*` | Go profiling |
 
 ## What the gateway guarantees, and what it passes through

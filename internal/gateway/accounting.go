@@ -9,7 +9,8 @@ import (
 	"github.com/surajdataknight/modelmesh/internal/api"
 )
 
-// finish emits the access log line and request metrics.
+// finish emits the access log line and request metrics, and keeps the
+// request for the status page.
 func (g *Gateway) finish(st *reqState) {
 	elapsed := g.now().Sub(st.start)
 	model := "unknown"
@@ -30,6 +31,7 @@ func (g *Gateway) finish(st *reqState) {
 	}
 
 	var prompt, completion int
+	var cost float64
 	source := "none"
 	if st.provider != nil {
 		if st.usage != nil {
@@ -40,13 +42,23 @@ func (g *Gateway) finish(st *reqState) {
 		pn := st.provider.Name
 		g.m.tokens.With(model, pn, "prompt", source).Add(float64(prompt))
 		g.m.tokens.With(model, pn, "completion", source).Add(float64(completion))
-		if c := (float64(prompt)*st.price.Prompt + float64(completion)*st.price.Completion) / 1000; c > 0 {
-			g.m.cost.With(model, pn).Add(c)
+		cost = (float64(prompt)*st.price.Prompt + float64(completion)*st.price.Completion) / 1000
+		if cost > 0 {
+			g.m.cost.With(model, pn).Add(cost)
 		}
 		if st.outcome == outSuccess {
 			st.route.answer.add(completion)
 		}
 	}
+
+	rec := requestRecord{Time: st.start.Add(elapsed), ID: st.id, Model: model, Stream: stream == "true",
+		Outcome: st.outcome, Status: st.status, Attempts: st.attempts, Retries: st.retries,
+		Failovers: st.failovers, DurationMs: ms(elapsed), ErrorCode: st.errCode}
+	if st.provider != nil {
+		rec.Provider, rec.UpstreamModel, rec.TTFBMs = st.provider.Name, st.upstreamModel, ms(st.ttfb)
+		rec.PromptTokens, rec.CompletionTokens, rec.CostUSD = prompt, completion, cost
+	}
+	g.recent.add(rec)
 
 	if !g.log.Enabled(context.Background(), slog.LevelInfo) {
 		return

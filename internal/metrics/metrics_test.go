@@ -48,6 +48,23 @@ func TestExpositionFormat(t *testing.T) {
 	}
 }
 
+func TestCounterVecEach(t *testing.T) {
+	r := NewRegistry()
+	c := r.NewCounterVec("mm_requests_total", "Requests.", "model", "outcome")
+	c.With("b", "success").Add(2)
+	c.With("a", "timeout").Inc()
+	var got []string
+	c.Each(func(v float64, values ...string) {
+		got = append(got, strings.Join(values, "/")+"="+formatFloat(v))
+	})
+	if strings.Join(got, " ") != "a/timeout=1 b/success=2" {
+		t.Fatalf("Each = %v", got)
+	}
+	if out := render(r); strings.Count(out, "mm_requests_total{") != 2 {
+		t.Fatalf("Each created a series:\n%s", out)
+	}
+}
+
 func TestConcurrentUpdates(t *testing.T) {
 	r := NewRegistry()
 	c := r.NewCounterVec("c_total", "c", "k")

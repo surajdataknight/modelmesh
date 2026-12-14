@@ -226,6 +226,15 @@ func (r *Registry) NewCounterVec(name, help string, labels ...string) *CounterVe
 // Hot paths should call With once and keep the *Counter.
 func (c *CounterVec) With(values ...string) *Counter { return c.v.with(values...) }
 
+// Each calls fn with every series' value and label values, without
+// creating any series.
+func (c *CounterVec) Each(fn func(v float64, values ...string)) {
+	for _, k := range c.v.sortedKeys() {
+		s, vals := c.v.get(k)
+		fn(s.Value(), vals...)
+	}
+}
+
 func (c *CounterVec) write(w *bufio.Writer) {
 	writeHeader(w, c.v.name, c.v.help, c.v.typ)
 	for _, k := range c.v.sortedKeys() {

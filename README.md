@@ -106,6 +106,9 @@ curl -N localhost:8080/v1/chat/completions \
 curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":1}'   # break provider A; requests keep working
 ```
 
+Open http://localhost:9090/ to watch it: the status page shows each breaker, the failover
+counts, a chart of the last minute and the last 50 requests, refreshed every second.
+
 `fast` is a model alias defined in `configs/local.json`: requests go to mock-a (`:9001`)
 first and fail over to mock-b (`:9002`).
 
@@ -154,7 +157,8 @@ described in [docs/configuration.md](docs/configuration.md).
   chunk is stripped unless the client asked for it. Estimates are labelled as
   estimates. An optional price table gives a cost estimate.
 - **Observability:** a JSON access log with no prompts or keys, Prometheus metrics,
-  pprof, and a provider status endpoint ([docs/operations.md](docs/operations.md)).
+  pprof, provider and request status endpoints, and a live status page
+  ([docs/operations.md](docs/operations.md)).
 - **Operations:**
   - validated JSON config that reports every error at once and rejects unknown fields
     ([docs/configuration.md](docs/configuration.md));
@@ -190,7 +194,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 118 tests (45 of them gateway failure-matrix and lifecycle tests) and 88%
+- **Size:** 122 tests (45 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real HTTP
   servers over loopback: `mockllm`, or a small handler where a test needs an answer the
