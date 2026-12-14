@@ -7,10 +7,9 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
-	"unicode/utf16"
-	"unicode/utf8"
 )
 
 // Error types used in error bodies (OpenAI-style "type" field).
@@ -208,176 +207,66 @@ type ChunkInfo struct {
 	ErrorBody  bool   // the provider sent an error in-band
 }
 
-var (
-	keyUsage     = []byte(`"usage"`)
-	keyError     = []byte(`"error"`)
-	keyContent   = []byte(`"content"`)
-	keyArguments = []byte(`"arguments"`)
-)
-
 // InspectChunk extracts accounting and error information from one OpenAI
-// stream chunk or a non-streaming completion body. Any valid, non-empty JSON
-// object is accepted, because providers add their own chunks (empty choices,
-// choices without a delta, usage without choices) that clients expect to
-// receive. The fast path
-// (ordinary content chunk) performs a validity scan plus a few byte
-// searches and does not decode the JSON.
+// stream chunk or a non-streaming completion body. Any non-empty JSON
+// object is accepted, because providers add their own chunks (empty
+// choices, choices without a delta, usage without choices) that clients
+// expect to receive. A field of an unexpected type is skipped: json.Unmarshal
+// reports it only after decoding the rest.
 func InspectChunk(p []byte) ChunkInfo {
-	info := ChunkInfo{Valid: isNonEmptyObject(p) && json.Valid(p)}
-	if !info.Valid {
-		return info
-	}
-	info.TextBytes = stringValuesLen(p, keyContent)
-	info.HasContent = info.TextBytes > 0
-	if !info.HasContent {
-		// Tool-call arguments come in chunks without content; looking for
-		// them only there keeps content chunks, the common case, fast.
-		info.TextBytes = stringValuesLen(p, keyArguments)
-	}
-	hasUsage := valueStartsWith(p, keyUsage, '{')
-	hasError := valueStartsWith(p, keyError, '{', '"')
-	if !hasUsage && !hasError {
-		return info
+	t := bytes.TrimSpace(p)
+	if len(t) == 0 || t[0] != '{' || string(bytes.TrimSpace(t[1:])) == "}" {
+		return ChunkInfo{} // not an object, or an empty one
 	}
 	var c struct {
-		Choices []json.RawMessage `json:"choices"`
-		Usage   *Usage            `json:"usage"`
-		Error   json.RawMessage   `json:"error"`
+		Choices []struct {
+			Delta   message `json:"delta"`   // a stream chunk
+			Message message `json:"message"` // a plain answer
+		} `json:"choices"`
+		Usage *Usage          `json:"usage"`
+		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(p, &c) != nil {
-		info.Valid = false
-		return info
+	var typeErr *json.UnmarshalTypeError
+	if err := json.Unmarshal(p, &c); err != nil && !errors.As(err, &typeErr) {
+		return ChunkInfo{} // not valid JSON
 	}
-	info.Usage = c.Usage
+	info := ChunkInfo{Valid: true, Usage: c.Usage}
+	args := 0
+	for _, ch := range c.Choices {
+		for _, m := range []message{ch.Delta, ch.Message} {
+			info.TextBytes += len(m.Content)
+			for _, tc := range m.ToolCalls {
+				args += len(tc.Function.Arguments)
+			}
+		}
+	}
+	info.HasContent = info.TextBytes > 0
+	if !info.HasContent {
+		info.TextBytes = args // tool-call chunks carry arguments instead of content
+	}
 	info.UsageOnly = c.Usage != nil && len(c.Choices) == 0
-	info.ErrorBody = len(c.Error) > 0 && string(c.Error) != "null"
+	info.ErrorBody = len(c.Error) > 0 && (c.Error[0] == '{' || c.Error[0] == '"')
 	return info
 }
 
-// isNonEmptyObject reports whether p starts like a JSON object with at least
-// one member. json.Valid checks the rest.
-func isNonEmptyObject(p []byte) bool {
-	i := skipWS(p, 0)
-	if i >= len(p) || p[i] != '{' {
-		return false
-	}
-	i = skipWS(p, i+1)
-	return i < len(p) && p[i] != '}'
+// message is the part of a choice the gateway reads.
+type message struct {
+	Content   string `json:"content"`
+	ToolCalls []struct {
+		Function struct {
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
 }
 
-// valueStartsWith reports whether some occurrence of key is followed by ':'
-// and a value whose first byte is one of first. It is a heuristic
-// pre-filter; a positive result is always confirmed by a real decode.
-func valueStartsWith(p, key []byte, first ...byte) bool {
-	for {
-		i := bytes.Index(p, key)
-		if i < 0 {
-			return false
-		}
-		p = p[i+len(key):]
-		j := skipWS(p, 0)
-		if j < len(p) && p[j] == ':' {
-			j = skipWS(p, j+1)
-			if j < len(p) && bytes.IndexByte(first, p[j]) >= 0 {
-				return true
-			}
-		}
-	}
-}
-
-// stringValuesLen adds up the text length of every string value of key in
-// p, without decoding the JSON.
-func stringValuesLen(p, key []byte) int {
-	n := 0
-	for {
-		i := bytes.Index(p, key)
-		if i < 0 {
-			return n
-		}
-		p = p[i+len(key):]
-		j := skipWS(p, 0)
-		if j < len(p) && p[j] == ':' {
-			j = skipWS(p, j+1)
-			if j < len(p) && p[j] == '"' {
-				if end := stringEnd(p, j); end > 0 {
-					n += textLen(p[j:end])
-					p = p[end:]
-				}
-			}
-		}
-	}
-}
-
-// stringEnd returns the index just past the JSON string that starts at
-// p[i], or -1 if it does not end.
-func stringEnd(p []byte, i int) int {
-	for i++; i < len(p); i++ {
-		switch p[i] {
-		case '\\':
-			i++
-		case '"':
-			return i + 1
-		}
-	}
-	return -1
-}
-
-// textLen returns the length in bytes of the text a JSON string literal
-// (quotes included) stands for, with escapes decoded: \u0928 is the 3
-// bytes of its UTF-8 form, so the length does not depend on how the
-// sender escaped the text. Anything other than a string counts 0.
-func textLen(lit []byte) int {
-	if len(lit) < 2 || lit[0] != '"' {
+// textLen is the length in bytes of the text a JSON string stands for, with
+// escapes decoded; anything other than a string counts 0.
+func textLen(raw json.RawMessage) int {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
 		return 0
 	}
-	n := 0
-	for i := 1; i < len(lit)-1; i++ {
-		if lit[i] != '\\' {
-			n++
-			continue
-		}
-		i++
-		r, ok := rune(0), false
-		if lit[i] == 'u' && i+4 < len(lit) {
-			r, ok = hex4(lit[i+1 : i+5])
-		}
-		switch {
-		case !ok:
-			n++ // \n, \", \\ and the like
-		case utf16.IsSurrogate(r):
-			n += 2 // half of a pair that stands for one 4-byte character
-			i += 4
-		default:
-			n += utf8.RuneLen(r)
-			i += 4
-		}
-	}
-	return n
-}
-
-func hex4(b []byte) (rune, bool) {
-	var r rune
-	for _, c := range b {
-		switch {
-		case '0' <= c && c <= '9':
-			c -= '0'
-		case 'a' <= c && c <= 'f':
-			c -= 'a' - 10
-		case 'A' <= c && c <= 'F':
-			c -= 'A' - 10
-		default:
-			return 0, false
-		}
-		r = r<<4 | rune(c)
-	}
-	return r, true
-}
-
-func skipWS(p []byte, i int) int {
-	for i < len(p) && (p[i] == ' ' || p[i] == '\t' || p[i] == '\n' || p[i] == '\r') {
-		i++
-	}
-	return i
+	return len(s)
 }
 
 // SetModel returns the JSON object p with its top-level "model" set to

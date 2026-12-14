@@ -256,68 +256,31 @@ func (c *clientWriter) errorEvent(typ, code, msg string) {
 }
 
 // watchdog enforces the first-token and idle timeouts for one streaming
-// attempt by cancelling the attempt context with a descriptive cause.
-//
-// Rather than resetting a timer for every event (hot path), kick() only
-// records the time; when the timer fires it checks whether the deadline
-// actually passed and re-arms itself otherwise. The first event is the one
-// exception: it re-arms the timer for the idle window, which can be much
-// shorter than the first-token window.
+// attempt: a timer runs for the first-token window, and every event
+// restarts it for the idle window. When it fires, it cancels the attempt
+// with the timeout that ran out as the cause.
 type watchdog struct {
-	mu      sync.Mutex
 	timer   *time.Timer
-	last    atomic.Int64 // unix nanos of the last event (or the start)
-	started atomic.Bool  // first event seen; idle window applies
-	first   time.Duration
 	idle    time.Duration
-	cancel  context.CancelCauseFunc
-	stopped bool
+	started atomic.Bool // an event came; the idle window applies
 }
 
 func startWatchdog(first, idle time.Duration, cancel context.CancelCauseFunc) *watchdog {
-	w := &watchdog{first: first, idle: idle, cancel: cancel}
-	w.last.Store(time.Now().UnixNano())
-	w.mu.Lock()
-	w.timer = time.AfterFunc(first, w.fire)
-	w.mu.Unlock()
+	w := &watchdog{idle: idle}
+	w.timer = time.AfterFunc(first, func() {
+		if w.started.Load() {
+			cancel(errIdleTimeout)
+		} else {
+			cancel(errFirstTokenTimeout)
+		}
+	})
 	return w
 }
 
+// kick records an event.
 func (w *watchdog) kick() {
-	w.last.Store(time.Now().UnixNano())
-	if w.started.Load() {
-		return
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.stopped && !w.started.Load() {
-		w.started.Store(true)
-		w.timer.Reset(w.idle)
-	}
+	w.started.Store(true)
+	w.timer.Reset(w.idle)
 }
 
-func (w *watchdog) fire() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.stopped {
-		return
-	}
-	window, cause := w.first, errFirstTokenTimeout
-	if w.started.Load() {
-		window, cause = w.idle, errIdleTimeout
-	}
-	remaining := time.Duration(w.last.Load()+int64(window)) - time.Duration(time.Now().UnixNano())
-	if remaining > 0 {
-		w.timer.Reset(remaining)
-		return
-	}
-	w.stopped = true
-	w.cancel(cause)
-}
-
-func (w *watchdog) stop() {
-	w.mu.Lock()
-	w.stopped = true
-	w.timer.Stop()
-	w.mu.Unlock()
-}
+func (w *watchdog) stop() { w.timer.Stop() }
