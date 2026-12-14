@@ -186,7 +186,7 @@ func TestExampleConfigsAreValid(t *testing.T) {
 	}
 	e := env(map[string]string{
 		"MODELMESH_API_KEYS": "dev:sk-dev-local-key",
-		"OPENAI_API_KEY":     "sk-not-used",
+		"GROQ_API_KEY":       "sk-not-used",
 	})
 	for _, m := range matches {
 		raw, err := os.ReadFile(m)

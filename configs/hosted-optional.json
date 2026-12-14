@@ -4,9 +4,9 @@
   "auth": { "mode": "api_keys", "keys_env": "MODELMESH_API_KEYS" },
   "providers": [
     {
-      "name": "openai",
-      "base_url": "https://api.openai.com/v1",
-      "api_key_env": "OPENAI_API_KEY",
+      "name": "groq",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key_env": "GROQ_API_KEY",
       "max_concurrent": 64
     },
     { "name": "mock-a", "base_url": "http://127.0.0.1:9001/v1" }
@@ -15,7 +15,7 @@
     {
       "name": "hosted",
       "targets": [
-        { "provider": "openai", "model": "REPLACE-WITH-A-MODEL-YOU-HAVE-ACCESS-TO" },
+        { "provider": "groq", "model": "openai/gpt-oss-20b" },
         { "provider": "mock-a", "model": "mock-small" }
       ]
     }

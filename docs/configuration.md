@@ -140,7 +140,7 @@ models are that slow, set `first_token` on their targets instead
 | `configs/local.json` | Two local `mockllm` instances with failover: the default development setup |
 | `configs/bench.json` | Benchmark settings used by `scripts/bench.sh` |
 | `configs/ollama.json` | A local Ollama model with a mock fallback (needs Ollama installed) |
-| `configs/hosted-optional.json` | **Optional, and hosted APIs may charge**: a hosted OpenAI-compatible API with a mock fallback. Never needed for development or tests. |
+| `configs/hosted-optional.json` | **Optional, and hosted APIs may charge**: Groq's `openai/gpt-oss-20b` (key in `GROQ_API_KEY`) with a mock fallback. Never needed for development or tests. |
 
 ## Deployment notes
 
