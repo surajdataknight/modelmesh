@@ -93,7 +93,15 @@ func TestInspectChunk(t *testing.T) {
 		want ChunkInfo
 	}{
 		{"content", `{"choices":[{"index":0,"delta":{"content":" hi"},"finish_reason":null}],"usage":null}`,
-			ChunkInfo{Valid: true, HasContent: true}},
+			ChunkInfo{Valid: true, HasContent: true, TextBytes: 3}},
+		{"escaped content", `{"choices":[{"delta":{"content":"\u0928\u092e a\n\"\ud83d\ude80"}}]}`,
+			ChunkInfo{Valid: true, HasContent: true, TextBytes: 3 + 3 + 1 + 1 + 1 + 1 + 4}},
+		{"two choices", `{"choices":[{"index":0,"delta":{"content":"a"}},{"index":1,"delta":{"content":"bc"}}]}`,
+			ChunkInfo{Valid: true, HasContent: true, TextBytes: 3}},
+		{"tool call arguments", `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":"}}]}}]}`,
+			ChunkInfo{Valid: true, TextBytes: 8}},
+		{"plain tool call", `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]}}]}`,
+			ChunkInfo{Valid: true, TextBytes: 16}},
 		{"role only", `{"choices":[{"delta":{"role":"assistant","content":""}}]}`,
 			ChunkInfo{Valid: true}},
 		{"usage only", `{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}`,
@@ -103,10 +111,10 @@ func TestInspectChunk(t *testing.T) {
 		{"error", `{"error":{"message":"overloaded","type":"server_error"}}`,
 			ChunkInfo{Valid: true, ErrorBody: true}},
 		{"content mentions usage", `{"choices":[{"delta":{"content":"\"usage\": {x}"}}]}`,
-			ChunkInfo{Valid: true, HasContent: true}},
+			ChunkInfo{Valid: true, HasContent: true, TextBytes: 12}},
 		{"error string", `{"error":"overloaded"}`, ChunkInfo{Valid: true, ErrorBody: true}},
 		{"error null", `{"error":null,"choices":[{"delta":{"content":"x"}}]}`,
-			ChunkInfo{Valid: true, HasContent: true}},
+			ChunkInfo{Valid: true, HasContent: true, TextBytes: 1}},
 		{"null", `null`, ChunkInfo{}},
 		{"string", `"hi"`, ChunkInfo{}},
 		{"array", `[{"choices":[]}]`, ChunkInfo{}},
@@ -122,14 +130,67 @@ func TestInspectChunk(t *testing.T) {
 		{"tool call", `{"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}`, ChunkInfo{Valid: true}},
 		{"malformed", `{"choices":[{"delta":`, ChunkInfo{}},
 		{"plain completion", `{"choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}`,
-			ChunkInfo{Valid: true, HasContent: true, Usage: &Usage{2, 4, 6}}},
+			ChunkInfo{Valid: true, HasContent: true, TextBytes: 2, Usage: &Usage{2, 4, 6}}},
 	}
 	for _, c := range cases {
 		got := InspectChunk([]byte(c.in))
-		if got.Valid != c.want.Valid || got.HasContent != c.want.HasContent || got.UsageOnly != c.want.UsageOnly ||
-			got.ErrorBody != c.want.ErrorBody || (got.Usage == nil) != (c.want.Usage == nil) ||
-			(got.Usage != nil && *got.Usage != *c.want.Usage) {
+		if got.Valid != c.want.Valid || got.HasContent != c.want.HasContent || got.TextBytes != c.want.TextBytes ||
+			got.UsageOnly != c.want.UsageOnly || got.ErrorBody != c.want.ErrorBody ||
+			(got.Usage == nil) != (c.want.Usage == nil) || (got.Usage != nil && *got.Usage != *c.want.Usage) {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSetModel(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"top level", `{"id":"c1", "model":"real", "choices":[{"delta":{"content":"a<b & c"}}]}`,
+			`{"choices":[{"delta":{"content":"a<b & c"}}],"id":"c1","model":"fast"}`},
+		{"no model", `{"id":"c1","choices":[]}`, `{"id":"c1","choices":[]}`},
+		{"nested model only", `{"x":{"model":"real"}}`, `{"x":{"model":"real"}}`},
+		{"array", `[{"model":"real"}]`, `[{"model":"real"}]`},
+		{"not json", `{"model":`, `{"model":`},
+	}
+	for _, c := range cases {
+		if got := string(SetModel([]byte(c.in), "fast")); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPromptTokens(t *testing.T) {
+	// text bytes / 4 rounded up, plus 3 per message and 3 for the reply
+	const tools = `[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}]`
+	cases := []struct {
+		name, body string
+		want       int
+	}{
+		{"one message", `{"model":"m","messages":[{"role":"user","content":"hello"}]}`, 2 + 3 + 3},
+		{"name", `{"model":"m","messages":[{"role":"user","name":"ana","content":"hi"}]}`, 2 + 3 + 3},
+		// 6 Devanagari letters of 3 bytes, a space and a 4-byte emoji: 23 bytes
+		{"UTF-8", `{"model":"m","messages":[{"role":"user","content":"नमस्ते 🚀"}]}`, 6 + 3 + 3},
+		{"escaped", `{"model":"m","messages":[{"role":"user","content":"\u0928\u092e\u0938\u094d\u0924\u0947 \ud83d\ude80"}]}`,
+			6 + 3 + 3},
+		{"parts: only text counts", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"What is this?"},` +
+			`{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},` +
+			`{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"wav"}}]}]}`, 4 + 3 + 3},
+		{"tool calls and tools", `{"model":"m","messages":[` +
+			`{"role":"system","content":"Be brief."},` +
+			`{"role":"user","content":"Weather in Paris?"},` +
+			`{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},` +
+			`{"role":"tool","tool_call_id":"call_1","content":"18 C, sunny"}],"tools":` + tools + `}`,
+			(9+17+11+16+11+len(tools)+3)/4 + 4*3 + 3},
+		{"odd shapes count what they can", `{"model":"m","messages":[{"role":"user","content":42},` +
+			`{"role":"user","content":[1,2]},{"role":"assistant","tool_calls":"x"},` +
+			`{"role":"user","content":"hello"}],"tools":null}`, 2 + 4*3 + 3},
+	}
+	for _, c := range cases {
+		req, err := ParseChatRequest([]byte(c.body))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if req.PromptTokens != c.want {
+			t.Errorf("%s: %d tokens, want %d", c.name, req.PromptTokens, c.want)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,6 +48,73 @@ func TestStreamSuccessFiltersInjectedUsageChunk(t *testing.T) {
 		t.Fatalf("stream with usage = %+v", r)
 	}
 	eventually(t, "two successes", func() bool { return h.requests("a-only", outSuccess) == 2 })
+}
+
+func TestEstimatedTokensCountTheText(t *testing.T) {
+	// The upstream never reports usage, so the gateway estimates it: about
+	// 4 bytes of text per token, plus 3 per message and 3 for the reply in
+	// the prompt. The JSON around the text, how it is escaped, an image's
+	// data and the number of stream chunks must not change the estimate.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !req.Stream {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion","created":1741569952,"model":"x",`+
+				`"choices":[{"index":0,"message":{"role":"assistant","content":"Paris."},"finish_reason":"stop"}],`+
+				`"system_fingerprint":"fp_1"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The capital is Paris\"}}]}\n\n"+
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\", on the river Seine\"}}]}\n\n"+
+			"data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	h := newHarness(t, nil, func(c *config.Config) {
+		c.Providers = []config.Provider{{Name: "u", BaseURL: upstream.URL + "/v1", MaxConcurrent: 4}}
+		c.Models = []config.Model{{Name: "u", Targets: []config.Target{{Provider: "u", Model: "x"}}}}
+	})
+	estimated := func(kind string) float64 { return h.gw.m.tokens.With("u", "u", kind, "estimated").Value() }
+	send := func(body string) (prompt, completion float64) {
+		t.Helper()
+		p0, c0 := estimated("prompt"), estimated("completion")
+		resp := h.post(context.Background(), body)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		// completion is added after prompt: once it moved, both are in
+		eventually(t, "tokens counted", func() bool { return estimated("completion") > c0 })
+		return estimated("prompt") - p0, estimated("completion") - c0
+	}
+
+	// "hello" is 5 bytes: 2 + 3 + 3 = 8. "Paris." is 6 bytes: 2.
+	if p, c := send(chatBody("u", false, "")); p != 8 || c != 2 {
+		t.Errorf("plain answer: prompt %v, completion %v; want 8 and 2 (the text, not the JSON around it)", p, c)
+	}
+	// two chunks of 20 bytes of text each: 40 bytes, 10 tokens
+	if p, c := send(chatBody("u", true, "")); p != 8 || c != 10 {
+		t.Errorf("stream: prompt %v, completion %v; want 8 and 10 (the text, not one per chunk)", p, c)
+	}
+	// 12 Devanagari letters of 3 bytes and a space: 37 bytes, 10 + 3 + 3 = 16,
+	// whether the client sends them as UTF-8 or escaped as \uXXXX
+	const hindi = "नमस्ते दुनिया"
+	for name, content := range map[string]string{"as UTF-8": `"` + hindi + `"`, "escaped": strconv.QuoteToASCII(hindi)} {
+		body := `{"model":"u","messages":[{"role":"user","content":` + content + `}]}`
+		if p, _ := send(body); p != 16 {
+			t.Errorf("prompt %s: %v tokens, want 16", name, p)
+		}
+	}
+	// an image part adds nothing: "What is this?" is 13 bytes, 4 + 3 + 3 = 10
+	image := `{"type":"image_url","image_url":{"url":"data:image/png;base64,` + strings.Repeat("iVBO", 10000) + `"}}`
+	body := `{"model":"u","messages":[{"role":"user","content":[{"type":"text","text":"What is this?"},` + image + `]}]}`
+	if p, _ := send(body); p != 10 {
+		t.Errorf("prompt with an image: %v tokens, want 10 (its base64 data is not text)", p)
+	}
 }
 
 func TestUpstreamConnectionsAreReused(t *testing.T) {
@@ -459,6 +527,42 @@ func TestMidStreamFaultsAreReportedInBandAndNotRetried(t *testing.T) {
 				eventually(t, "stalled upstream cancelled", func() bool { return h.mocks["a"].Stats().Cancelled == 1 })
 			}
 		})
+	}
+}
+
+// A provider that fails mid-answer: one content chunk, then an error event.
+const (
+	midChunk      = `{"id":"c1","object":"chat.completion.chunk","created":1,"model":"real-model","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}`
+	providerError = `{"error":{"message":"overloaded, request req_123","type":"server_error","param":null,"code":"overloaded"}}`
+)
+
+func newErrorEventUpstream(t *testing.T) *httptest.Server {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+midChunk+"\n\ndata: "+providerError+"\n\n")
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestProviderErrorEventEndsTheStream(t *testing.T) {
+	up := newErrorEventUpstream(t)
+	h := newHarness(t, []mockSpec{healthy("b")}, func(c *config.Config) {
+		c.Breaker.FailureThreshold = 1
+		c.Providers = append(c.Providers, config.Provider{Name: "u", BaseURL: up.URL + "/v1", MaxConcurrent: 4})
+		c.Models = append(c.Models, config.Model{Name: "e",
+			Targets: []config.Target{{Provider: "u", Model: "x"}, {Provider: "b", Model: "mock-small"}}})
+	})
+	r := readStream(h.post(context.Background(), chatBody("e", true, "")))
+	if r.done || len(r.events) != 2 || r.events[0] != midChunk || r.events[1] != providerError {
+		t.Fatalf("want the chunk, then the provider's event as is, and no [DONE]; got %+v", r)
+	}
+	if h.mockRequests("b") != 0 {
+		t.Fatal("a stream must never be retried after the commit point")
+	}
+	eventually(t, "interrupted outcome", func() bool { return h.requests("e", outInterrupted) == 1 })
+	if s := h.breaker("u", "x"); s != "open" {
+		t.Fatalf("breaker = %s, want open: the error event counts as a failure", s)
 	}
 }
 

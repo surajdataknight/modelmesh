@@ -193,8 +193,8 @@ func TestOrder(t *testing.T) {
 		}
 		return strings.Join(out, " ")
 	}
-	st := func(rt *route, stream bool, bodyLen int) *reqState {
-		return &reqState{route: rt, req: &api.ChatRequest{Stream: stream}, bodyLen: bodyLen}
+	st := func(rt *route, stream bool, prompt int) *reqState {
+		return &reqState{route: rt, req: &api.ChatRequest{Stream: stream, PromptTokens: prompt}}
 	}
 
 	// cheapest prices each request: cheap input wins a short prompt, cheap
@@ -203,10 +203,10 @@ func TestOrder(t *testing.T) {
 	b := mk("out-cheap", config.Price{Prompt: 0.1, Completion: 1, Known: true}, 0)
 	u := mk("unknown", config.Price{}, 0)
 	rt := &route{goal: config.GoalCheapest, targets: []target{u, b, a}, answer: &answerLen{}}
-	if got := names(g.order(st(rt, true, 400))); got != "in-cheap out-cheap unknown" {
+	if got := names(g.order(st(rt, true, 100))); got != "in-cheap out-cheap unknown" {
 		t.Fatalf("short prompt: %s", got)
 	}
-	if got := names(g.order(st(rt, true, 40000))); got != "out-cheap in-cheap unknown" {
+	if got := names(g.order(st(rt, true, 10000))); got != "out-cheap in-cheap unknown" {
 		t.Fatalf("long prompt: %s", got)
 	}
 

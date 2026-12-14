@@ -2,10 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -42,7 +40,6 @@ type reqState struct {
 	start         time.Time
 	route         *route
 	req           *api.ChatRequest
-	bodyLen       int
 	attempts      int
 	retries       int
 	failovers     int
@@ -52,27 +49,26 @@ type reqState struct {
 	committed     bool
 	ttfb          time.Duration
 	usage         *api.Usage
-	contentChunks int
-	respBytes     int
+	answerBytes   int // answer text, for the estimate when there is no usage
 	outcome       string
 	status        int
 	errCode       string
 }
 
-// failure describes why an attempt (or the request) did not succeed.
-type failure struct {
-	result     string // upstream attempt result label
-	retryable  bool
-	noRepeat   bool // the same target would fail the same way; others may not
-	breaker    resilience.Result
-	status     int
-	errType    string
-	code       string
-	msg        string
-	outcome    string
-	retryAfter time.Duration
-	passBody   []byte // upstream 4xx body forwarded verbatim
-	passType   string
+// attemptState is one attempt: the request sent to one target, and what
+// reading its answer needs.
+type attemptState struct {
+	ctx    context.Context         // the client's request
+	actx   context.Context         // this attempt; its own timeouts end it too
+	cancel context.CancelCauseFunc // ends actx
+	w      http.ResponseWriter
+	rc     *http.ResponseController
+	st     *reqState
+	t      target
+	tk     resilience.Ticket // this attempt's breaker ticket
+	pd     *pending          // this attempt in the target's speed reading
+	wd     *watchdog         // first-token and idle timeouts, streams only
+	resp   *http.Response
 }
 
 func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +125,6 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = rc.SetReadDeadline(time.Time{})
-	st.bodyLen = len(body)
 
 	req, rerr := api.ParseChatRequest(body)
 	if rerr != nil {
@@ -246,11 +241,11 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 			}
 			last = f
 			progressed = true
-			if !f.retryable {
+			switch f.next {
+			case endRequest:
 				g.writeFailure(w, rc, st, f)
 				return
-			}
-			if f.noRepeat {
+			case tryElsewhere:
 				spent[i] = true
 			}
 		}
@@ -262,13 +257,11 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 	if last == nil {
 		// No attempt was possible at all.
 		if skippedCooldown > 0 && skippedOther == 0 {
-			last = &failure{status: http.StatusTooManyRequests, errType: api.TypeRateLimit, code: "upstream_rate_limited",
-				outcome: outUpstreamLimit, retryAfter: minCooldown,
-				msg: "all providers for this model are rate limited; retry later"}
+			last = newFailure(kindAllCoolingDown, "all providers for this model are rate limited; retry later")
+			last.retryAfter = minCooldown
 		} else {
-			last = &failure{status: http.StatusServiceUnavailable, errType: api.TypeOverloaded, code: "no_available_provider",
-				outcome: outOverloaded, retryAfter: time.Second,
-				msg: "no provider for this model is currently available (circuit open or at capacity)"}
+			last = newFailure(kindNoTarget, "no provider for this model is currently available (circuit open or at capacity)")
+			last.retryAfter = time.Second
 		}
 	}
 	g.writeFailure(w, rc, st, last)
@@ -278,200 +271,103 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 // (success, or a terminal error) has been written to the client; otherwise
 // it returns the failure, which the caller may retry.
 func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket) (done bool, f *failure) {
-	p := t.p
 	body, err := st.req.UpstreamBody(t.model)
 	if err != nil {
 		t.br.Done(tk, resilience.Ignore)
-		return false, &failure{result: "internal", status: http.StatusInternalServerError, errType: api.TypeServer,
-			code: "internal_error", outcome: outUpstreamError, msg: "failed to encode upstream request"}
+		return false, newFailure(kindInternal, "failed to encode upstream request")
 	}
 
-	actx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	var wd *watchdog
+	a := &attemptState{ctx: ctx, w: w, rc: rc, st: st, t: t, tk: tk}
+	a.actx, a.cancel = context.WithCancelCause(ctx)
+	defer a.cancel(nil)
 	if st.req.Stream {
-		wd = startWatchdog(t.firstToken, t.idle, cancel)
-		defer wd.stop()
+		a.wd = startWatchdog(t.firstToken, t.idle, a.cancel)
+		defer a.wd.stop()
 	} else {
 		var stop context.CancelFunc
-		actx, stop = context.WithTimeoutCause(actx, t.attempt, errAttemptTimeout)
+		a.actx, stop = context.WithTimeoutCause(a.actx, t.attempt, errAttemptTimeout)
 		defer stop()
 	}
 
-	sent := g.now()
-	pd := t.s.begin(kindOf(st.req.Stream), sent)
+	a.pd = t.s.begin(kindOf(st.req.Stream), g.now())
 	defer func() {
-		timedOut := f != nil && (f.result == "first_token_timeout" || f.result == "attempt_timeout")
-		t.s.end(pd, g.now(), timedOut, st.route.answer.get())
+		timedOut := f != nil && (f.result == kindFirstToken.result || f.result == kindAttemptTimeout.result)
+		t.s.end(a.pd, g.now(), timedOut, st.route.answer.get())
 	}()
-	resp, err := p.Do(actx, body, st.req.Stream, st.id)
+	resp, err := t.p.Do(a.actx, body, st.req.Stream, st.id)
 	if err != nil {
-		f := g.contextFailure(ctx, actx)
+		f := g.contextFailure(ctx, a.actx)
 		if f == nil {
-			f = &failure{result: "conn_error", retryable: true, breaker: resilience.Failure,
-				status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_unreachable",
-				outcome: outUpstreamError, msg: "could not reach upstream provider"}
-			g.log.Debug("upstream transport error", "request_id", st.id, "provider", p.Name, "err", err)
+			f = newFailure(kindConnError, "could not reach upstream provider")
+			g.log.Debug("upstream transport error", "request_id", st.id, "provider", t.p.Name, "err", err)
 		}
-		return g.attemptFailed(t, tk, f)
+		return g.attemptFailed(a, f)
 	}
+	a.resp = resp
 	defer func() {
 		// Cancel before closing: closing a body that is still streaming must
 		// abort it, not try to drain it.
-		cancel(nil)
+		a.cancel(nil)
 		resp.Body.Close()
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return g.attemptFailed(t, tk, g.statusFailure(t, resp))
+		return g.attemptFailed(a, g.statusFailure(t, resp))
 	}
 	if st.req.Stream {
-		return g.stream(ctx, actx, cancel, w, rc, st, t, tk, resp, wd, pd)
+		return g.stream(a)
 	}
-	return g.complete(ctx, actx, w, rc, st, t, tk, resp, pd)
-}
-
-func (g *Gateway) attemptFailed(t target, tk resilience.Ticket, f *failure) (bool, *failure) {
-	g.m.attempts.With(t.p.Name, f.result).Inc()
-	t.br.Done(tk, f.breaker)
-	return false, f
-}
-
-// statusFailure classifies a non-2xx upstream response. A 429 cools down
-// only this target: rate limits are often per model, so the provider's
-// other models are still tried.
-func (g *Gateway) statusFailure(t target, resp *http.Response) *failure {
-	p, code := t.p, resp.StatusCode
-	switch {
-	case code == http.StatusTooManyRequests:
-		d, ok := resilience.ParseRetryAfter(resp.Header.Get("Retry-After"), g.now())
-		if !ok || d <= 0 {
-			d = g.cfg.Retry.DefaultCooldown.D()
-		}
-		d = min(d, g.cfg.Retry.MaxCooldown.D())
-		t.cd.Start(d)
-		return &failure{result: "rate_limited", retryable: true, breaker: resilience.Ignore,
-			status: http.StatusTooManyRequests, errType: api.TypeRateLimit, code: "upstream_rate_limited",
-			outcome: outUpstreamLimit, retryAfter: d, msg: "upstream provider rate limited the request"}
-	case code == http.StatusRequestTimeout || code >= 500:
-		return &failure{result: "error_" + strconv.Itoa(code), retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
-			outcome: outUpstreamError, msg: "upstream provider returned HTTP " + strconv.Itoa(code)}
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		g.log.Error("upstream rejected provider credentials", "provider", p.Name, "status", code)
-		return &failure{result: "auth_error", retryable: true, noRepeat: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_auth_failed",
-			outcome: outUpstreamError, msg: "upstream provider rejected the gateway's credentials"}
-	case code == http.StatusNotFound:
-		return &failure{result: "not_found", retryable: true, noRepeat: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_model_not_found",
-			outcome: outUpstreamError, msg: "upstream provider does not serve the configured model"}
-	case code >= 400:
-		// The request itself is invalid for the provider: retrying elsewhere
-		// would fail the same way, so forward the provider's error verbatim.
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		ct := resp.Header.Get("Content-Type")
-		if !json.Valid(b) {
-			b, ct = nil, ""
-		}
-		return &failure{result: "client_error", retryable: false, breaker: resilience.Ignore,
-			status: code, errType: api.TypeInvalidRequest, code: "upstream_rejected_request",
-			outcome: outUpstreamClient, msg: "upstream provider rejected the request", passBody: b, passType: ct}
-	default:
-		return &failure{result: "unexpected_status", retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
-			outcome: outUpstreamError, msg: "unexpected upstream status " + strconv.Itoa(code)}
-	}
-}
-
-// contextFailure explains a cancelled context, or returns nil if neither
-// ctx (request) nor actx (attempt) is done.
-func (g *Gateway) contextFailure(ctx, actx context.Context) *failure {
-	if ctx.Err() != nil {
-		switch cause := context.Cause(ctx); {
-		case errors.Is(cause, errShutdown):
-			return &failure{result: "shutdown", breaker: resilience.Ignore, status: http.StatusServiceUnavailable,
-				errType: api.TypeOverloaded, code: "gateway_shutdown", outcome: outShutdown, msg: "gateway is shutting down"}
-		case errors.Is(cause, errRequestTimeout):
-			return &failure{result: "request_timeout", breaker: resilience.Ignore, status: http.StatusGatewayTimeout,
-				errType: api.TypeTimeout, code: "request_timeout", outcome: outTimeout, msg: "request deadline exceeded"}
-		default:
-			return &failure{result: "client_closed", breaker: resilience.Ignore, outcome: outClientClosed}
-		}
-	}
-	if actx.Err() == nil {
-		return nil
-	}
-	switch cause := context.Cause(actx); {
-	case errors.Is(cause, errFirstTokenTimeout):
-		return &failure{result: "first_token_timeout", retryable: true, breaker: resilience.Failure,
-			status: http.StatusGatewayTimeout, errType: api.TypeTimeout, code: "upstream_timeout",
-			outcome: outTimeout, msg: "upstream did not start streaming within the first-token timeout"}
-	case errors.Is(cause, errIdleTimeout):
-		return &failure{result: "idle_timeout", retryable: true, breaker: resilience.Failure,
-			status: http.StatusGatewayTimeout, errType: api.TypeTimeout, code: "upstream_stalled",
-			outcome: outTimeout, msg: "upstream stream stalled"}
-	case errors.Is(cause, errAttemptTimeout):
-		return &failure{result: "attempt_timeout", retryable: true, breaker: resilience.Failure,
-			status: http.StatusGatewayTimeout, errType: api.TypeTimeout, code: "upstream_timeout",
-			outcome: outTimeout, msg: "upstream did not respond within the attempt timeout"}
-	}
-	return nil
+	return g.complete(a)
 }
 
 // complete handles a non-streaming 2xx response. The body is read fully and
 // validated before anything is written, so a broken upstream response can
 // still be retried.
-func (g *Gateway) complete(ctx, actx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, pd *pending) (bool, *failure) {
-	p := t.p
+func (g *Gateway) complete(a *attemptState) (bool, *failure) {
+	st, t, p, w, pd := a.st, a.t, a.t.p, a.w, a.pd
 	limit := g.cfg.Limits.MaxResponseBytes
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	data, err := io.ReadAll(io.LimitReader(a.resp.Body, limit+1))
 	if err != nil {
-		f := g.contextFailure(ctx, actx)
+		f := g.contextFailure(a.ctx, a.actx)
 		if f == nil {
-			f = &failure{result: "interrupted", retryable: true, breaker: resilience.Failure,
-				status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_interrupted",
-				outcome: outUpstreamError, msg: "upstream response was cut off"}
+			f = newFailure(kindInterrupted, "upstream response was cut off")
 		}
-		return g.attemptFailed(t, tk, f)
+		return g.attemptFailed(a, f)
 	}
 	if int64(len(data)) > limit {
-		return g.attemptFailed(t, tk, &failure{result: "too_large", breaker: resilience.Ignore,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_response_too_large",
-			outcome: outUpstreamError, msg: "upstream response exceeds max_response_bytes"})
+		return g.attemptFailed(a, newFailure(kindTooLarge, "upstream response exceeds max_response_bytes"))
 	}
 	// A success status is not enough: the body gets the same check as a
 	// stream's first event.
 	info := api.InspectChunk(data)
 	switch {
 	case !info.Valid:
-		return g.attemptFailed(t, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
-			outcome: outUpstreamError, msg: "upstream response is not a valid, non-empty JSON object"})
+		return g.attemptFailed(a, newFailure(kindMalformed, "upstream response is not a valid, non-empty JSON object"))
 	case info.ErrorBody:
-		return g.attemptFailed(t, tk, &failure{result: "error_body", retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
-			outcome: outUpstreamError, msg: "upstream returned an error with a success status"})
+		return g.attemptFailed(a, newFailure(kindErrorBody, "upstream returned an error with a success status"))
 	}
 
 	g.m.attempts.With(p.Name, "success").Inc()
-	t.br.Done(tk, resilience.Success)
+	t.br.Done(a.tk, resilience.Success)
 	now := g.now()
 	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
 	st.committed, st.provider, st.upstreamModel, st.price = true, p, t.model, t.price
 	st.usage = info.Usage
-	st.respBytes = len(data)
-	tokens := api.EstimateTokens(len(data))
+	st.answerBytes = info.TextBytes
+	tokens := api.EstimateTokens(info.TextBytes)
 	if st.usage != nil && st.usage.CompletionTokens > 0 {
 		tokens = st.usage.CompletionTokens
 	}
 	t.s.answered(pd, now, now.Sub(pd.sent).Seconds()/float64(max(tokens, 1)))
 
+	if g.cfg.HideUpstream {
+		data = api.SetModel(data, st.req.Model)
+	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Content-Length", strconv.Itoa(len(data)))
 	g.setRoutingHeaders(h, st)
-	g.armClientWrite(rc)
+	g.armClientWrite(a.rc)
 	w.WriteHeader(http.StatusOK)
 	st.ttfb = g.now().Sub(st.start)
 	if _, err := w.Write(data); err != nil {
@@ -490,8 +386,10 @@ func (g *Gateway) armClientWrite(rc *http.ResponseController) {
 }
 
 func (g *Gateway) setRoutingHeaders(h http.Header, st *reqState) {
-	h.Set("X-ModelMesh-Provider", st.provider.Name)
-	h.Set("X-ModelMesh-Upstream-Model", st.upstreamModel)
+	if !g.cfg.HideUpstream {
+		h.Set("X-ModelMesh-Provider", st.provider.Name)
+		h.Set("X-ModelMesh-Upstream-Model", st.upstreamModel)
+	}
 	h.Set("X-ModelMesh-Attempts", strconv.Itoa(st.attempts))
 }
 
@@ -500,108 +398,6 @@ func (g *Gateway) fail(w http.ResponseWriter, st *reqState, status int, typ, cod
 	st.status, st.errCode, st.outcome = status, code, outcome
 	writeError(w, status, typ, code, "", msg)
 }
-
-// writeFailure writes the final pre-commit error response.
-func (g *Gateway) writeFailure(w http.ResponseWriter, rc *http.ResponseController, st *reqState, f *failure) {
-	if f == nil {
-		f = &failure{status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
-			outcome: outUpstreamError, msg: "upstream request failed and the retry budget is exhausted"}
-	}
-	st.outcome, st.errCode = f.outcome, f.code
-	if f.outcome == outClientClosed {
-		return // nobody is listening
-	}
-	st.status = f.status
-	g.armClientWrite(rc)
-	if f.retryAfter > 0 {
-		w.Header().Set("Retry-After", retryAfterHeader(f.retryAfter))
-	}
-	if f.passBody != nil {
-		w.Header().Set("Content-Type", f.passType)
-		w.WriteHeader(f.status)
-		_, _ = w.Write(f.passBody)
-		return
-	}
-	writeError(w, f.status, f.errType, f.code, "", f.msg)
-}
-
-// finish emits the access log line and request metrics.
-func (g *Gateway) finish(st *reqState) {
-	elapsed := g.now().Sub(st.start)
-	model := "unknown"
-	if st.route != nil {
-		model = st.route.name
-	}
-	if st.outcome == "" {
-		st.outcome = outUpstreamError
-	}
-	stream := "false"
-	if st.req != nil && st.req.Stream {
-		stream = "true"
-	}
-	g.m.requests.With(model, st.outcome).Inc()
-	g.m.duration.With(model, stream).Observe(elapsed.Seconds())
-	if st.committed {
-		g.m.ttft.With(model).Observe(st.ttfb.Seconds())
-	}
-
-	var prompt, completion int
-	source := "none"
-	if st.provider != nil {
-		if st.usage != nil {
-			prompt, completion, source = st.usage.PromptTokens, st.usage.CompletionTokens, "reported"
-		} else {
-			prompt, source = api.EstimateTokens(st.bodyLen), "estimated"
-			if st.req.Stream {
-				completion = st.contentChunks
-			} else {
-				completion = api.EstimateTokens(st.respBytes)
-			}
-		}
-		pn := st.provider.Name
-		g.m.tokens.With(model, pn, "prompt", source).Add(float64(prompt))
-		g.m.tokens.With(model, pn, "completion", source).Add(float64(completion))
-		if c := (float64(prompt)*st.price.Prompt + float64(completion)*st.price.Completion) / 1000; c > 0 {
-			g.m.cost.With(model, pn).Add(c)
-		}
-		if st.outcome == outSuccess {
-			st.route.answer.add(completion)
-		}
-	}
-
-	if !g.log.Enabled(context.Background(), slog.LevelInfo) {
-		return
-	}
-	attrs := []slog.Attr{
-		slog.String("request_id", st.id),
-		slog.String("model", model),
-		slog.Bool("stream", stream == "true"),
-		slog.String("outcome", st.outcome),
-		slog.Int("status", st.status),
-		slog.Int("attempts", st.attempts),
-		slog.Float64("duration_ms", ms(elapsed)),
-	}
-	if st.key != nil {
-		attrs = append(attrs, slog.String("key", st.key.name))
-	}
-	if st.route != nil && st.route.goal != "" {
-		attrs = append(attrs, slog.String("goal", st.route.goal))
-	}
-	if st.provider != nil {
-		attrs = append(attrs, slog.String("provider", st.provider.Name), slog.String("upstream_model", st.upstreamModel),
-			slog.Float64("ttfb_ms", ms(st.ttfb)), slog.Int("prompt_tokens", prompt),
-			slog.Int("completion_tokens", completion), slog.String("usage_source", source))
-	}
-	if st.retries > 0 || st.failovers > 0 {
-		attrs = append(attrs, slog.Int("retries", st.retries), slog.Int("failovers", st.failovers))
-	}
-	if st.errCode != "" {
-		attrs = append(attrs, slog.String("error_code", st.errCode))
-	}
-	g.log.LogAttrs(context.Background(), slog.LevelInfo, "request", attrs...)
-}
-
-func ms(d time.Duration) float64 { return math.Round(float64(d.Microseconds())) / 1000 }
 
 func writeOutcome(err error) string {
 	if errors.Is(err, os.ErrDeadlineExceeded) {

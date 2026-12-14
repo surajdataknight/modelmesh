@@ -39,35 +39,28 @@ const drainTimeout = 100 * time.Millisecond
 // ResponseWriter. Reads and writes alternate synchronously, so a slow client
 // slows reading from the provider through TCP flow control, and memory per
 // stream stays bounded by one event.
-func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFunc, w http.ResponseWriter,
-	rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket, resp *http.Response, wd *watchdog, pd *pending) (bool, *failure) {
-	p := t.p
-	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "text/event-stream" {
-		return g.attemptFailed(t, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
-			outcome: outUpstreamError, msg: "upstream did not return an event stream"})
+func (g *Gateway) stream(a *attemptState) (bool, *failure) {
+	st, t, p, w, pd, wd := a.st, a.t, a.t.p, a.w, a.pd, a.wd
+	if mt, _, _ := mime.ParseMediaType(a.resp.Header.Get("Content-Type")); mt != "text/event-stream" {
+		return g.attemptFailed(a, newFailure(kindMalformed, "upstream did not return an event stream"))
 	}
 
 	rd := readerPool.Get().(*sse.Reader)
-	rd.Reset(resp.Body, g.cfg.Limits.MaxEventBytes)
+	rd.Reset(a.resp.Body, g.cfg.Limits.MaxEventBytes)
 	defer func() {
 		rd.Reset(nil, 0) // drop the reference to the body before pooling
 		readerPool.Put(rd)
 	}()
 	first, err := rd.Next()
 	if err != nil {
-		return g.attemptFailed(t, tk, g.preCommitStreamFailure(ctx, actx, err))
+		return g.attemptFailed(a, g.preCommitStreamFailure(a, err))
 	}
 	info := api.InspectChunk(first)
 	switch {
 	case string(first) == "[DONE]" || !info.Valid:
-		return g.attemptFailed(t, tk, &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
-			outcome: outUpstreamError, msg: "upstream sent an invalid first stream event"})
+		return g.attemptFailed(a, newFailure(kindMalformed, "upstream sent an invalid first stream event"))
 	case info.ErrorBody:
-		return g.attemptFailed(t, tk, &failure{result: "error_event", retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_error",
-			outcome: outUpstreamError, msg: "upstream reported an error before streaming"})
+		return g.attemptFailed(a, newFailure(kindErrorEvent, "upstream reported an error before streaming"))
 	}
 
 	// ---- commit point ----
@@ -75,7 +68,7 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 	// not when the stream ends. Recording successes only at stream end while
 	// failures are recorded instantly makes a consecutive-failure breaker
 	// trip on a modestly flaky provider (found by the faults benchmark).
-	t.br.Done(tk, resilience.Success)
+	t.br.Done(a.tk, resilience.Success)
 	wd.kick()
 	now := g.now()
 	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
@@ -90,12 +83,15 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 	g.m.streams.Add(1)
 	defer g.m.streams.Add(-1)
 
-	cw := &clientWriter{w: w, rc: rc, window: g.cfg.Timeouts.ClientWrite.D()}
+	cw := &clientWriter{w: w, rc: a.rc, window: g.cfg.Timeouts.ClientWrite.D()}
 	result, outcome := resilience.Success, outSuccess
 	ev, evInfo := first, info
 	for {
 		g.account(st, evInfo)
 		if !(evInfo.UsageOnly && !st.req.IncludeUsage) {
+			if g.cfg.HideUpstream {
+				ev = api.SetModel(ev, st.req.Model)
+			}
 			if err := cw.event(ev); err != nil {
 				result, outcome = resilience.Ignore, writeOutcome(err)
 				break
@@ -115,7 +111,7 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 
 		ev, err = rd.Next()
 		if err != nil {
-			result, outcome = g.postCommitFailure(ctx, actx, cw, st, err)
+			result, outcome = g.postCommitFailure(a, cw, err)
 			break
 		}
 		wd.kick()
@@ -127,8 +123,9 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 			// terminator, so the upstream connection returns to the pool
 			// instead of being closed. Bounded in size and time: an upstream
 			// that keeps the response open after [DONE] loses its connection.
+			cancel := a.cancel
 			stopDrain := time.AfterFunc(drainTimeout, func() { cancel(nil) })
-			_, _ = io.CopyN(io.Discard, resp.Body, 4<<10)
+			_, _ = io.CopyN(io.Discard, a.resp.Body, 4<<10)
 			stopDrain.Stop()
 			break
 		}
@@ -141,8 +138,12 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 		}
 		if evInfo.ErrorBody {
 			// Forward the provider's own error event, then end the stream.
-			_ = cw.event(ev)
-			_ = cw.flush()
+			if g.cfg.HideUpstream {
+				cw.errorEvent(api.TypeUpstream, "upstream_error_event", "upstream reported an error during the stream")
+			} else {
+				_ = cw.event(ev)
+				_ = cw.flush()
+			}
 			result, outcome = resilience.Failure, outInterrupted
 			st.errCode = "upstream_error_event"
 			break
@@ -155,39 +156,34 @@ func (g *Gateway) stream(ctx, actx context.Context, cancel context.CancelCauseFu
 	}
 	g.m.attempts.With(p.Name, resultLabel).Inc()
 	if result == resilience.Failure {
-		t.br.Fail(tk) // the stream broke after it had started
+		t.br.Fail(a.tk) // the stream broke after it had started
 	}
 	st.status, st.outcome = http.StatusOK, outcome
 	return true, nil
 }
 
 func (g *Gateway) account(st *reqState, info api.ChunkInfo) {
-	if info.HasContent {
-		st.contentChunks++
-	}
+	st.answerBytes += info.TextBytes
 	if info.Usage != nil {
 		st.usage = info.Usage
 	}
 }
 
 // preCommitStreamFailure classifies a failure to read the first event.
-func (g *Gateway) preCommitStreamFailure(ctx, actx context.Context, err error) *failure {
-	if f := g.contextFailure(ctx, actx); f != nil {
+func (g *Gateway) preCommitStreamFailure(a *attemptState, err error) *failure {
+	if f := g.contextFailure(a.ctx, a.actx); f != nil {
 		return f
 	}
 	if errors.Is(err, sse.ErrEventTooLarge) {
-		return &failure{result: "malformed", retryable: true, breaker: resilience.Failure,
-			status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_malformed_response",
-			outcome: outUpstreamError, msg: "upstream stream event exceeds max_event_bytes"}
+		return newFailure(kindMalformed, "upstream stream event exceeds max_event_bytes")
 	}
-	return &failure{result: "interrupted", retryable: true, breaker: resilience.Failure,
-		status: http.StatusBadGateway, errType: api.TypeUpstream, code: "upstream_interrupted",
-		outcome: outUpstreamError, msg: "upstream closed the stream before sending any event"}
+	return newFailure(kindInterrupted, "upstream closed the stream before sending any event")
 }
 
 // postCommitFailure reports a mid-stream failure in-band and classifies it.
-func (g *Gateway) postCommitFailure(ctx, actx context.Context, cw *clientWriter, st *reqState, err error) (resilience.Result, string) {
-	if f := g.contextFailure(ctx, actx); f != nil {
+func (g *Gateway) postCommitFailure(a *attemptState, cw *clientWriter, err error) (resilience.Result, string) {
+	st := a.st
+	if f := g.contextFailure(a.ctx, a.actx); f != nil {
 		switch f.outcome {
 		case outClientClosed:
 			return resilience.Ignore, outClientClosed

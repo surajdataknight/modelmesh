@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/surajdataknight/modelmesh/internal/config"
 	"github.com/surajdataknight/modelmesh/internal/gateway"
@@ -33,11 +35,15 @@ func run() error {
 	cfgPath := flag.String("config", "configs/local.json", "path to the JSON config file")
 	check := flag.Bool("check", false, "validate the config and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	probe := flag.String("probe", "", "GET this URL and exit 0 if it answers 200, else 1 (container health checks)")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("modelmesh %s (%s)\n", version, runtime.Version())
 		return nil
+	}
+	if *probe != "" {
+		return probeURL(*probe)
 	}
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
@@ -99,5 +105,19 @@ func run() error {
 		return err
 	}
 	log.Info("shutdown complete")
+	return nil
+}
+
+// probeURL is the health check for images that have no shell or curl.
+func probeURL(url string) error {
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get(url)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("probe %s: HTTP %d", url, resp.StatusCode)
+	}
 	return nil
 }

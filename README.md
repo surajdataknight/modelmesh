@@ -188,7 +188,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 107 tests (41 of them gateway failure-matrix and lifecycle tests) and 87%
+- **Size:** 116 tests (43 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
   servers over loopback HTTP.
@@ -206,6 +206,7 @@ flowchart LR
   - graceful shutdown and grace expiry;
   - streams longer than every server timeout;
   - connection reuse;
+  - tool calls, plain and streamed, also after a failover;
   - goroutine leaks;
   - header hygiene: provider keys are sent upstream and client keys never are.
 
@@ -214,11 +215,11 @@ flowchart LR
 | Upstream | Status |
 |---|---|
 | `mockllm` (this repo) | All tests and benchmarks |
-| Ollama 0.40.19 (`llama3.2:1b`) | Plain and streamed answers, and failover to `mock-a` while Ollama is stopped, with `configs/ollama.json` as it is |
+| Ollama 0.40.19 (`llama3.2:1b`) | Plain and streamed answers, and failover to `mock-a` while Ollama is stopped, with `configs/ollama.json` as it is. With 0.40.22, tool calls: plain and streamed, the turn that sends the tool's result back, and failover from a provider that is down |
 | llama.cpp server b12823 (`llama3.2:1b`) | The same checks, with a copy of `configs/ollama.json` that points at the server |
 | vLLM 0.34.0 (`Qwen2.5-0.5B-Instruct`) | The same checks, with a copy of `configs/ollama.json`; also the breaker opening while vLLM restarted and closing after one trial request |
-| Hosted OpenAI-compatible APIs | **Not exercised.** Optional and **paid**; never needed for development. `configs/hosted-optional.json` is an example only. |
-| Docker image / Compose | Built and run with Docker 29.9.3 and Compose 5.7.0: failover, streaming, `/metrics`, the Prometheus profile, non-root containers, and long streams draining on stop ([Shutdown](docs/operations.md#shutdown)) |
+| Hosted OpenAI-compatible APIs | NVIDIA (`moonshotai/kimi-k3.1-pro`) and Groq (`openai/gpt-oss-20b`), 2026-12-14: plain and streamed answers, with and without the usage chunk; tool calls, plain and streamed, and the turn that sends the tool's result back; failover from a provider that is down, and to `mock-a` after a wrong model name or a wrong key. Groq passed all of them in one run; NVIDIA over two runs, as it sometimes answered 429 (passed on to the client) or 503 (retried). Groq puts `usage` on its last answer chunk even when the client did not ask, and the gateway passes it on. Optional and **paid**; never needed for development. `configs/hosted-optional.json` is an example only. |
+| Docker image / Compose | Built and run with Docker 29.9.3 and Compose 5.7.0: failover, streaming, `/metrics`, the Prometheus profile (3.16.0), non-root containers, the health check, and long streams draining on stop ([Shutdown](docs/operations.md#shutdown)) |
 
 ## Zero-cost by design
 

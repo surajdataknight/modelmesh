@@ -133,3 +133,16 @@ In a container, the runtime must wait longer than that before it kills the proce
 close the admin listener. Docker's default wait is shorter, so long streams would be cut.
 `docker-compose.yml` sets `stop_grace_period: 40s`; with `docker run`, pass
 `--stop-timeout 40` (more if you raise `shutdown_delay` or `shutdown_grace`).
+
+## Container image
+
+`docker build .` builds the gateway image: `modelmesh` and the files in `configs/` on an
+empty base, running as user 65532. The `mock` target (`docker build --target mock .`)
+holds only `mockllm`, for the two mocks in `docker-compose.yml`.
+
+The image has no shell or curl, so its health check runs
+`modelmesh -probe http://127.0.0.1:8080/readyz` every 10 s; `-probe` exits 0 on a 200,
+else 1. If the config listens on another port or uses TLS, set the check in Compose to
+`["CMD", "/usr/local/bin/modelmesh", "-probe", "<url>"]`, for example the admin
+listener's `/healthz`, which is always plain HTTP. `docker run --health-cmd` needs a shell,
+so it does not work with this image.

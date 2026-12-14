@@ -1,0 +1,7 @@
+# Only what the image build needs; everything else (.git, .env, bench
+# results, local binaries) stays out of the build context.
+*
+!go.mod
+!cmd/
+!internal/
+!configs/

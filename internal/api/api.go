@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Error types used in error bodies (OpenAI-style "type" field).
@@ -50,6 +52,7 @@ type ChatRequest struct {
 	Model        string
 	Stream       bool
 	IncludeUsage bool // the client asked for stream_options.include_usage
+	PromptTokens int  // estimated from the request's text, see promptTokens
 	raw          map[string]json.RawMessage
 }
 
@@ -112,7 +115,59 @@ func ParseChatRequest(body []byte) (*ChatRequest, *RequestError) {
 		}
 		req.IncludeUsage = opts.IncludeUsage != nil && *opts.IncludeUsage
 	}
+	req.PromptTokens = promptTokens(list, raw["tools"])
 	return req, nil
+}
+
+// promptTokens estimates the prompt in tokens from the text a provider
+// counts: each message's text, name and tool calls, and the tool
+// definitions, plus 3 tokens per message and 3 for the reply (role and
+// framing). Images, audio and files add nothing: their data is not text,
+// and providers count them by size or length, not by bytes.
+func promptTokens(msgs []map[string]json.RawMessage, tools json.RawMessage) int {
+	n := 0
+	for _, m := range msgs {
+		n += contentLen(m["content"]) + textLen(m["name"])
+		if tc := m["tool_calls"]; len(tc) > 0 && tc[0] == '[' {
+			var calls []struct {
+				Function struct {
+					Name      json.RawMessage `json:"name"`
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"function"`
+			}
+			if json.Unmarshal(tc, &calls) == nil {
+				for _, c := range calls {
+					n += textLen(c.Function.Name) + textLen(c.Function.Arguments)
+				}
+			}
+		}
+	}
+	if len(tools) > 0 && string(tools) != "null" {
+		n += len(tools)
+	}
+	return EstimateTokens(n) + 3*len(msgs) + 3
+}
+
+// contentLen is the text length in bytes of a message's content: a string,
+// or an array of parts of which only "text" parts hold text.
+func contentLen(c json.RawMessage) int {
+	if len(c) == 0 || c[0] != '[' {
+		return textLen(c)
+	}
+	var parts []struct {
+		Type string          `json:"type"`
+		Text json.RawMessage `json:"text"`
+	}
+	if json.Unmarshal(c, &parts) != nil {
+		return 0
+	}
+	n := 0
+	for _, p := range parts {
+		if p.Type == "text" {
+			n += textLen(p.Text)
+		}
+	}
+	return n
 }
 
 // UpstreamBody renders the request for one upstream target: the model alias
@@ -146,16 +201,18 @@ func (r *ChatRequest) UpstreamBody(upstreamModel string) ([]byte, error) {
 // ChunkInfo is what the gateway learns from one streamed chunk.
 type ChunkInfo struct {
 	Valid      bool   // payload is a valid, non-empty JSON object
-	HasContent bool   // carries a non-empty delta content (used to estimate tokens)
+	HasContent bool   // carries a non-empty content string
+	TextBytes  int    // answer text in bytes: "content" strings, else tool-call "arguments"
 	UsageOnly  bool   // the final usage chunk with no choices
 	Usage      *Usage // non-nil when the chunk reports usage
 	ErrorBody  bool   // the provider sent an error in-band
 }
 
 var (
-	keyUsage   = []byte(`"usage"`)
-	keyError   = []byte(`"error"`)
-	keyContent = []byte(`"content"`)
+	keyUsage     = []byte(`"usage"`)
+	keyError     = []byte(`"error"`)
+	keyContent   = []byte(`"content"`)
+	keyArguments = []byte(`"arguments"`)
 )
 
 // InspectChunk extracts accounting and error information from one OpenAI
@@ -170,7 +227,13 @@ func InspectChunk(p []byte) ChunkInfo {
 	if !info.Valid {
 		return info
 	}
-	info.HasContent = valueIsNonEmptyString(p, keyContent)
+	info.TextBytes = stringValuesLen(p, keyContent)
+	info.HasContent = info.TextBytes > 0
+	if !info.HasContent {
+		// Tool-call arguments come in chunks without content; looking for
+		// them only there keeps content chunks, the common case, fast.
+		info.TextBytes = stringValuesLen(p, keyArguments)
+	}
 	hasUsage := valueStartsWith(p, keyUsage, '{')
 	hasError := valueStartsWith(p, keyError, '{', '"')
 	if !hasUsage && !hasError {
@@ -222,23 +285,92 @@ func valueStartsWith(p, key []byte, first ...byte) bool {
 	}
 }
 
-// valueIsNonEmptyString reports whether key is followed by a non-empty JSON
-// string value.
-func valueIsNonEmptyString(p, key []byte) bool {
+// stringValuesLen adds up the text length of every string value of key in
+// p, without decoding the JSON.
+func stringValuesLen(p, key []byte) int {
+	n := 0
 	for {
 		i := bytes.Index(p, key)
 		if i < 0 {
-			return false
+			return n
 		}
 		p = p[i+len(key):]
 		j := skipWS(p, 0)
 		if j < len(p) && p[j] == ':' {
 			j = skipWS(p, j+1)
-			if j+1 < len(p) && p[j] == '"' && p[j+1] != '"' {
-				return true
+			if j < len(p) && p[j] == '"' {
+				if end := stringEnd(p, j); end > 0 {
+					n += textLen(p[j:end])
+					p = p[end:]
+				}
 			}
 		}
 	}
+}
+
+// stringEnd returns the index just past the JSON string that starts at
+// p[i], or -1 if it does not end.
+func stringEnd(p []byte, i int) int {
+	for i++; i < len(p); i++ {
+		switch p[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// textLen returns the length in bytes of the text a JSON string literal
+// (quotes included) stands for, with escapes decoded: \u0928 is the 3
+// bytes of its UTF-8 form, so the length does not depend on how the
+// sender escaped the text. Anything other than a string counts 0.
+func textLen(lit []byte) int {
+	if len(lit) < 2 || lit[0] != '"' {
+		return 0
+	}
+	n := 0
+	for i := 1; i < len(lit)-1; i++ {
+		if lit[i] != '\\' {
+			n++
+			continue
+		}
+		i++
+		r, ok := rune(0), false
+		if lit[i] == 'u' && i+4 < len(lit) {
+			r, ok = hex4(lit[i+1 : i+5])
+		}
+		switch {
+		case !ok:
+			n++ // \n, \", \\ and the like
+		case utf16.IsSurrogate(r):
+			n += 2 // half of a pair that stands for one 4-byte character
+			i += 4
+		default:
+			n += utf8.RuneLen(r)
+			i += 4
+		}
+	}
+	return n
+}
+
+func hex4(b []byte) (rune, bool) {
+	var r rune
+	for _, c := range b {
+		switch {
+		case '0' <= c && c <= '9':
+			c -= '0'
+		case 'a' <= c && c <= 'f':
+			c -= 'a' - 10
+		case 'A' <= c && c <= 'F':
+			c -= 'A' - 10
+		default:
+			return 0, false
+		}
+		r = r<<4 | rune(c)
+	}
+	return r, true
 }
 
 func skipWS(p []byte, i int) int {
@@ -248,9 +380,33 @@ func skipWS(p []byte, i int) int {
 	return i
 }
 
-// EstimateTokens is a deliberately rough fallback (about 4 bytes per token)
-// used only when the provider reports no usage. Metrics label it
-// "estimated" so it is never confused with provider-reported numbers.
+// SetModel returns the JSON object p with its top-level "model" set to
+// model. The object is re-encoded: the same values, keys sorted, spaces
+// dropped. p comes back unchanged if it is not an object or has no "model".
+func SetModel(p []byte, model string) []byte {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(p, &m); err != nil || m["model"] == nil {
+		return p
+	}
+	v, err := json.Marshal(model)
+	if err != nil {
+		return p
+	}
+	m["model"] = v
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
+		return p
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+}
+
+// EstimateTokens turns a length of text in bytes into tokens, at about 4
+// bytes per token. It is a deliberately rough fallback, used when the
+// provider reports no usage and to price a request before it is sent.
+// Metrics label it "estimated" so it is never confused with
+// provider-reported numbers.
 func EstimateTokens(nBytes int) int {
 	if nBytes <= 0 {
 		return 0

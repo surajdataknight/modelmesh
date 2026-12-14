@@ -3,11 +3,11 @@
 # Optional Prometheus (Apache-2.0): docker compose --profile observability up
 services:
   mock-a:
-    build: .
+    build: { context: ., target: mock }
     entrypoint: ["/usr/local/bin/mockllm", "-listen", "0.0.0.0:9001", "-ttft", "150ms", "-tps", "40", "-tokens", "40"]
     ports: ["127.0.0.1:9001:9001"]
   mock-b:
-    build: .
+    build: { context: ., target: mock }
     entrypoint: ["/usr/local/bin/mockllm", "-listen", "0.0.0.0:9002", "-ttft", "150ms", "-tps", "40", "-tokens", "40"]
     ports: ["127.0.0.1:9002:9002"]
   gateway:
@@ -22,7 +22,7 @@ services:
     # longer than timeouts.shutdown_delay + shutdown_grace (5s + 30s) so streams can drain on stop
     stop_grace_period: 40s
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.16.0
     profiles: ["observability"]
     volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
     ports: ["127.0.0.1:9091:9090"]

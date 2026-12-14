@@ -21,6 +21,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `listen` | `":8080"` | Public listener |
 | `admin_listen` | `"127.0.0.1:9090"` | Metrics, pprof, provider status. `""` disables it. A warning is logged if it is not loopback. |
 | `log_level` | `"info"` | `debug`, `info`, `warn`, or `error`. At `info`, one JSON access-log line per request (no prompts or responses). |
+| `hide_upstream` | `false` | `true` keeps clients from learning which provider and upstream model answered: no `X-ModelMesh-Provider` and `X-ModelMesh-Upstream-Model` headers, the answer's `model` set to the alias the client sent, and a provider's 4xx body or in-stream error event replaced by the gateway's own error (same status). Other fields a provider puts in its answers, such as `id` and `system_fingerprint`, still pass. Logs and metrics still name the provider. Each answer and stream event is decoded and re-encoded (keys sorted): about 6 µs per event, measured, against about 0.6 µs to inspect it. |
 | `tls.cert_file`, `tls.key_file` | — | Enable HTTPS on the public listener |
 | `auth.mode` | `"api_keys"` | `api_keys`, or `none`, which must be set explicitly and is logged as a warning |
 | `auth.keys_env` | `"MODELMESH_API_KEYS"` | Comma-separated keys, each optionally `name:key`. Names appear in logs. Keys must be at least 16 characters. |
@@ -82,9 +83,13 @@ passed over as before.
   counts as the time waited. A target that has had no answers for a while looks faster
   (its number halves every 20 s), so it is tried again. Requests already in flight to a
   target raise its expected wait by an amount learned from its own answers, and so does a
-  request to it that is overdue.
-- **Price of a request** = body bytes / 4 × the prompt price + the model's average answer
-  length × the completion price. The average answer length is learned from the model's
+  request to it that is overdue. A reading includes the time the target takes to read the
+  prompt, so a target that has just answered long prompts looks slower than it is for short
+  ones until those readings fade: on a test machine, a 1B model sent its first token after
+  0.02 s for a 79-token prompt and after 2.45 s for one of about 20,000 tokens.
+- **Price of a request** = the prompt's tokens × the prompt price + the model's average
+  answer length × the completion price. The prompt's tokens are estimated from its text,
+  as described under [Token accounting](failure-semantics.md#token-accounting). The average answer length is learned from the model's
   answers; it starts at 256 tokens. Only list prices are compared: prompt caching, batch
   discounts, and service tiers are not seen.
 - **A missing price** counts as free when the provider's `base_url` is on this machine or

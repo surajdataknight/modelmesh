@@ -4,16 +4,15 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/surajdataknight/modelmesh/internal/api"
 	"github.com/surajdataknight/modelmesh/internal/config"
 )
 
 // order returns the targets to walk for this request. A model without a
 // goal keeps its list order. With a goal the targets are sorted by it:
 //   - fastest: lowest expected wait;
-//   - cheapest: lowest price for this request (prompt estimated from the
-//     body size, answer from the model's learned answer length), targets
-//     with an unknown price after every priced one;
+//   - cheapest: lowest price for this request (prompt estimated from its
+//     text, answer from the model's learned answer length), targets with
+//     an unknown price after every priced one;
 //   - best: highest quality;
 //
 // equal ones by expected wait, then list order. A silent target goes last,
@@ -26,7 +25,7 @@ func (g *Gateway) order(st *reqState) []target {
 	now := g.now()
 	kind := kindOf(st.req.Stream)
 	answer := rt.answer.get()
-	prompt := float64(api.EstimateTokens(st.bodyLen))
+	prompt := float64(st.req.PromptTokens)
 	type cand struct {
 		t      target
 		wait   float64

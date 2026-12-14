@@ -56,6 +56,12 @@ type Config struct {
 	Breaker     Breaker    `json:"breaker"`
 	Providers   []Provider `json:"providers"`
 	Models      []Model    `json:"models"`
+	// HideUpstream keeps clients from being told which provider and upstream
+	// model answered: no X-ModelMesh-Provider and X-ModelMesh-Upstream-Model
+	// headers, the answer's "model" set to the alias, and a provider's 4xx
+	// body or error event replaced by the gateway's own error. Logs and
+	// metrics still name them.
+	HideUpstream bool `json:"hide_upstream"`
 }
 
 // TLS optionally enables HTTPS on the public listener.

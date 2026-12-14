@@ -55,8 +55,8 @@ gateway doesn't claim universal compatibility.
 | Header | Meaning |
 |---|---|
 | `X-Request-Id` | The client's value, if it is a valid ID of up to 64 characters (`[A-Za-z0-9._-]`); otherwise generated. Forwarded upstream. |
-| `X-ModelMesh-Provider` | The provider that served the response |
-| `X-ModelMesh-Upstream-Model` | The upstream model name used |
+| `X-ModelMesh-Provider` | The provider that served the response (not sent with `hide_upstream`) |
+| `X-ModelMesh-Upstream-Model` | The upstream model name used (not sent with `hide_upstream`) |
 | `X-ModelMesh-Attempts` | Upstream attempts made, including failed ones |
 | `Retry-After` | On 429 and 503 responses |
 
@@ -78,7 +78,7 @@ Errors before the commit point use the OpenAI error envelope:
 | 413 | `request_too_large` | Body over `limits.max_body_bytes` |
 | 429 | `rate_limit_exceeded` | Per-key rate limit |
 | 429 | `upstream_rate_limited` | Every target is cooling down after a 429 |
-| 4xx | (the upstream's own body) | Upstream rejected the request as invalid; forwarded, not retried |
+| 4xx | (the upstream's own body; `upstream_rejected_request` with `hide_upstream`) | Upstream rejected the request as invalid; forwarded, not retried |
 | 502 | `upstream_error`, `upstream_unreachable`, `upstream_interrupted`, `upstream_malformed_response`, `upstream_auth_failed`, `upstream_model_not_found` | Upstream failure after all attempts |
 | 503 | `gateway_overloaded` | Over `limits.max_concurrent_requests` |
 | 503 | `no_available_provider` | Every target's breaker is open or every target is at capacity |

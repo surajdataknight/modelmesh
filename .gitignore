@@ -5,3 +5,5 @@
 *.prof
 /bench-results/
 .env
+.env.*
+!.env.example
