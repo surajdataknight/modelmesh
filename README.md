@@ -3,10 +3,10 @@
 **A small LLM gateway in Go whose behavior under failure is specified, tested, and measured.**
 
 ModelMesh sits between your applications and OpenAI-compatible LLM providers. It exposes
-one OpenAI-style endpoint and routes each model alias to a list of providers, in order or
-ranked by speed, price, or quality. It handles retries, failover, circuit breaking, rate
-limits, and streaming with explicit, tested rules for what the client sees when something
-breaks.
+one OpenAI-style endpoint and routes each model alias to a list of provider models, in
+order or ranked by speed, price, or quality. It handles retries, failover, circuit
+breaking, rate limits, and streaming with explicit, tested rules for what the client sees
+when something breaks.
 
 It is a single binary built only on the Go standard library. Everything in this repository
 (development, every test, the benchmarks, the comparison with other gateways, and the
