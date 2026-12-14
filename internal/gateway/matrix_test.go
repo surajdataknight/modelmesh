@@ -480,6 +480,60 @@ func TestNonStreamErrorAndNonObjectBodiesFailOver(t *testing.T) {
 	}
 }
 
+func TestNonStreamTooLargeIsNotRetried(t *testing.T) {
+	h := newHarness(t, []mockSpec{healthy("a"), healthy("b")}, func(cfg *config.Config) {
+		cfg.Limits.MaxResponseBytes = 64
+		cfg.Breaker.FailureThreshold = 1
+	})
+	resp := h.post(context.Background(), chatBody("m", false, ""))
+	if e := decodeError(t, resp); resp.StatusCode != 502 || e.Code != "upstream_response_too_large" {
+		t.Fatalf("status=%d err=%+v", resp.StatusCode, e)
+	}
+	if a, b := h.mockRequests("a"), h.mockRequests("b"); a != 1 || b != 0 {
+		t.Fatalf("requests: a=%d b=%d, want 1 and 0 (no retry, no failover)", a, b)
+	}
+	if s := h.breaker("a", "mock-small"); s != "closed" {
+		t.Fatalf("breaker = %s, want closed (not counted)", s)
+	}
+}
+
+func TestStreamAnsweredWithoutEventStreamFailsOver(t *testing.T) {
+	cases := []struct{ name, body string }{
+		{"plain answer", `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`},
+		{"events labelled json", "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, c.body)
+			}))
+			t.Cleanup(bad.Close)
+			h := newHarness(t, []mockSpec{healthy("b")}, func(cfg *config.Config) {
+				cfg.Breaker.FailureThreshold = 2
+				cfg.Providers = append(cfg.Providers, config.Provider{Name: "bad", BaseURL: bad.URL + "/v1", MaxConcurrent: 8})
+				cfg.Models = append(cfg.Models,
+					config.Model{Name: "bad-first", Targets: []config.Target{{Provider: "bad", Model: "x"}, {Provider: "b", Model: "mock-small"}}},
+					config.Model{Name: "bad-only", Targets: []config.Target{{Provider: "bad", Model: "x"}}})
+			})
+
+			resp := h.post(context.Background(), chatBody("bad-first", true, ""))
+			r := readStream(resp)
+			if resp.Header.Get("X-ModelMesh-Provider") != "b" || !r.done || r.content != 8 {
+				t.Fatalf("provider=%q stream=%+v", resp.Header.Get("X-ModelMesh-Provider"), r)
+			}
+
+			resp = h.post(context.Background(), chatBody("bad-only", true, ""))
+			if e := decodeError(t, resp); resp.StatusCode != 502 || e.Code != "upstream_malformed_response" {
+				t.Fatalf("status=%d err=%+v", resp.StatusCode, e)
+			}
+			if s := h.breaker("bad", "x"); s != "open" {
+				t.Fatalf("breaker after 2 failures = %s, want open", s)
+			}
+		})
+	}
+}
+
 func TestEarlyStreamStallUsesIdleTimeout(t *testing.T) {
 	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) {
 		p.FaultAfterTokens = 1

@@ -40,8 +40,9 @@ ModelMesh **acts on** these request fields:
 | `stream_options.include_usage` | Optional; allowed only when `stream` is true. The gateway always requests usage upstream, and strips the usage chunk unless the client asked for it. |
 
 **Every other field** (`temperature`, `max_tokens`, `tools`, `response_format`, vendor
-extensions, …) is forwarded byte-for-byte. Whether it works depends on the upstream. The
-gateway doesn't claim universal compatibility.
+extensions, …) is forwarded with its value unchanged. The body is encoded again, so
+spacing, key order, and string escapes may differ from what the client sent. Whether a
+field works depends on the upstream. The gateway doesn't claim universal compatibility.
 
 ## Not supported
 
@@ -57,8 +58,8 @@ gateway doesn't claim universal compatibility.
 | `X-Request-Id` | The client's value, if it is a valid ID of up to 64 characters (`[A-Za-z0-9._-]`); otherwise generated. Forwarded upstream. |
 | `X-ModelMesh-Provider` | The provider that served the response (not sent with `hide_upstream`) |
 | `X-ModelMesh-Upstream-Model` | The upstream model name used (not sent with `hide_upstream`) |
-| `X-ModelMesh-Attempts` | Upstream attempts made, including failed ones |
-| `Retry-After` | On 429 and 503 responses |
+| `X-ModelMesh-Attempts` | Upstream attempts made, including failed ones (successful answers only) |
+| `Retry-After` | On 429 responses, and on 503 `gateway_overloaded` and `no_available_provider` |
 
 ## Errors
 
@@ -78,11 +79,12 @@ Errors before the commit point use the OpenAI error envelope:
 | 413 | `request_too_large` | Body over `limits.max_body_bytes` |
 | 429 | `rate_limit_exceeded` | Per-key rate limit |
 | 429 | `upstream_rate_limited` | Every target is cooling down after a 429 |
-| 4xx | (the upstream's own body; `upstream_rejected_request` with `hide_upstream`) | Upstream rejected the request as invalid; forwarded, not retried |
+| 4xx | (the upstream's own JSON body; `upstream_rejected_request` when that body is not JSON, or with `hide_upstream`) | Upstream rejected the request as invalid; forwarded, not retried |
 | 502 | `upstream_error`, `upstream_unreachable`, `upstream_interrupted`, `upstream_malformed_response`, `upstream_auth_failed`, `upstream_model_not_found` | Upstream failure after all attempts |
+| 502 | `upstream_response_too_large` | Non-streaming upstream body over `limits.max_response_bytes`; not retried |
 | 503 | `gateway_overloaded` | Over `limits.max_concurrent_requests` |
-| 503 | `no_available_provider` | Every target's breaker is open or every target is at capacity |
-| 503 | `gateway_shutdown` | Shutting down |
+| 503 | `no_available_provider` | No target can be tried: each has an open breaker, is at capacity, or is cooling down after a 429 (if all are cooling down: 429 `upstream_rate_limited`) |
+| 503 | `gateway_shutdown` | The shutdown grace period ended before the answer started |
 | 504 | `upstream_timeout`, `upstream_stalled`, `request_timeout` | Timeouts |
 
 Errors after the commit point (streams) arrive as one final SSE event with the same

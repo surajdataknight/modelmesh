@@ -1,6 +1,6 @@
 # Operations
 
-## Running locally (₹0)
+## Running locally
 
 ```sh
 make build
@@ -19,7 +19,7 @@ curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":0.3}'
 curl localhost:9001/_mock/stats
 ```
 
-### With a real local model (optional, still ₹0)
+### With a real local model (optional)
 
 [Ollama](https://ollama.com) serves an OpenAI-compatible API on `:11434/v1`.
 
@@ -27,8 +27,8 @@ curl localhost:9001/_mock/stats
 2. Run `bin/modelmesh -config configs/ollama.json`. The `local` alias tries Ollama first
    and falls back to mock-a.
 
-Use local models only: Ollama's cloud models need a sign-in and are outside this
-project's ₹0 scope. A small model on CPU is slow, which suits a realism check. It is not a
+Use a local model: Ollama's cloud models need a sign-in. A small model on CPU is slow,
+which suits a realism check. It is not a
 benchmark target; benchmarks use the mock so that results measure the gateway, not the
 model.
 
@@ -89,7 +89,7 @@ curl 'http://127.0.0.1:9090/debug/pprof/goroutine?debug=1' | head    # goroutine
 
 ## Security
 
-### In the MVP
+### Included
 
 - **Client authentication.** Bearer API keys, required unless `auth.mode` is explicitly
   `none`.

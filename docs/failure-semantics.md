@@ -2,7 +2,7 @@
 
 This is ModelMesh's behavioral contract. The last column names the tests that pin each
 row (— means no test yet). They are in `internal/gateway/*_test.go`, except
-`TestInspectChunk` (`internal/api`).
+`TestInspectChunk` (`internal/api`) and `TestReaderEventTooLarge` (`internal/sse`).
 
 **Commit point**: the moment the gateway sends response headers and the first
 upstream event (for streams) or the full validated body (for non-streaming requests).
@@ -20,18 +20,20 @@ it, failures arrive in-band and are never retried.
 | 429 with `Retry-After` | That target (the model on that provider) cools down for `Retry-After` (capped) and is skipped until then; fail over. Each model on a provider has its own cooldown, so the provider's other models are still tried | ignored | `TestRateLimitedProviderCoolsDownAndIsSkipped`, `TestRateLimitedModelLeavesOtherModelsAvailable` |
 | Every target is cooling down | `429 upstream_rate_limited` with `Retry-After` = smallest remaining cooldown | — | `TestAllProvidersRateLimitedReturns429WithRetryAfter` |
 | No answer before `first_token` (streams) | Attempt cancelled (the provider sees the disconnect); fail over | failure | `TestFirstTokenTimeoutFailsOver` |
-| No answer before `attempt` (non-streaming) | Attempt cancelled; fail over | failure | (same code path as above) |
+| No answer before `attempt` (non-streaming) | Attempt cancelled; fail over | failure | `TestTargetTimeoutsReplaceGlobalOnes/attempt` |
 | Stream ends or is cut before its first event | Fail over | failure | `TestPreCommitStreamFaultsFailOver` |
+| Stream answered with a 2xx that is not `text/event-stream` | Fail over; `502 upstream_malformed_response` if nothing else works | failure | `TestStreamAnsweredWithoutEventStreamFailsOver` |
 | First event is not a valid, non-empty JSON object (invalid JSON, `null`, `{}`), is `[DONE]`, or is an error | Fail over | failure | `TestPreCommitStreamFaultsFailOver`, `TestInspectChunk` |
 | Non-streaming body is cut off, is not a valid, non-empty JSON object (invalid JSON, `null`, `{}`), or is an error (`{"error":…}` with a 2xx status) | Fail over | failure | `TestNonStreamBrokenResponsesFailOver`, `TestNonStreamErrorAndNonObjectBodiesFailOver` |
+| Non-streaming body larger than `max_response_bytes` | **Not retried**: `502 upstream_response_too_large` | ignored | `TestNonStreamTooLargeIsNotRetried` |
 | 401 or 403 (bad provider credentials) | Logged at error level; fail over; that target is not tried again for this request; client gets `502 upstream_auth_failed` if nothing else works | failure | `TestAuthAndNotFoundAreNotRetriedOnSameTarget` |
 | 404 (provider doesn't serve the model) | Fail over; that target is not tried again for this request; `502 upstream_model_not_found` if nothing else works | failure | `TestAuthAndNotFoundAreNotRetriedOnSameTarget` |
-| Other 4xx (400, 413, 422, …) | **Not retried**: the provider's status and JSON body are forwarded unchanged (with `hide_upstream`, the gateway's own `upstream_rejected_request` error with that status) | ignored | `TestUpstreamClientErrorIsForwardedNotRetried`, `TestHideUpstream` |
+| Other 4xx (400, 413, 422, …) | **Not retried**: the provider's status and JSON body are forwarded unchanged (if the body is not JSON, or with `hide_upstream`, the gateway's own `upstream_rejected_request` error with that status) | ignored | `TestUpstreamClientErrorIsForwardedNotRetried`, `TestHideUpstream` |
 | `max_attempts` reached | Error from the last failure (502 / 504 / 429) | — | `TestRetriesAreBoundedByMaxAttempts` |
 | Retry budget empty | Stops retrying an already-tried target; failover is unaffected | — | `TestRetryBudgetPreventsRetryStorm`, `TestFailoverDoesNotSpendRetryBudget` |
 | Breaker open | Target skipped with no attempt; after `open_duration`, one half-open probe. Each model on a provider has its own breaker, so the provider's other models are still tried | — | `TestCircuitBreakerOpensAndRecovers`, `TestHungModelLeavesOtherModelsAvailable`, `TestOtherModelSuccessesDoNotHideHungModel` |
 | Provider at `max_concurrent` | Target skipped with no attempt and no breaker penalty | — | `TestProviderConcurrencyLimitSkipsToNextTarget` |
-| No target can be attempted | `503 no_available_provider`, `Retry-After: 1` | — | (covered by the breaker and concurrency tests) |
+| No target can be attempted | `503 no_available_provider`, `Retry-After: 1` | — | `TestHungModelLeavesOtherModelsAvailable` |
 
 The last failure decides the error, even when an earlier target answered 429. With one
 target down and another rate limited, the client can get `502 upstream_unreachable`
@@ -51,7 +53,7 @@ data: {"error":{"message":"upstream stream stalled","type":"timeout_error","para
 | Connection cut, or EOF without `[DONE]` | `upstream_interrupted` | no | closed | failure | `…/cut` |
 | Event that is not a valid, non-empty JSON object | `upstream_malformed_response` | no | closed | failure | `…/malformed`, `TestInspectChunk` |
 | Provider sends an `{"error":…}` event | the provider's event is forwarded as-is (with `hide_upstream`, `upstream_error_event`) | no | closed | failure | `TestProviderErrorEventEndsTheStream`, `TestHideUpstream` |
-| Event larger than `max_event_bytes` | `upstream_malformed_response` | no | closed | failure | (SSE unit tests) |
+| Event larger than `max_event_bytes` | `upstream_malformed_response` | no | closed | failure | `TestReaderEventTooLarge` |
 | `timeouts.request` reached | `request_timeout` | no | cancelled | ignored | `TestRequestDeadlineEndsStreamInBand` |
 | Shutdown grace period expires | `gateway_shutdown` | no | cancelled | ignored | `TestShutdownGraceExpiryEndsStreamsWithErrorEvent` |
 

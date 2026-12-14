@@ -10,7 +10,8 @@ breaks.
 
 It is a single binary built only on the Go standard library. Everything in this repository
 (development, every test, the benchmarks, the comparison with other gateways, and the
-demo) runs locally against a fault-injecting mock provider, at zero cost.
+demo) runs locally against a fault-injecting mock provider, with no account at any
+provider.
 
 ```
 client ──► modelmesh ──► provider A   (fails before the first byte?  → invisible failover to B)
@@ -33,18 +34,14 @@ and each row maps to a test.
 
 ## Measured highlights
 
-These were measured on a 2-vCPU VM. Method, raw data, and limitations are in
-[docs/benchmarks.md](docs/benchmarks.md).
+These two were measured on ModelMesh alone, on a 2-vCPU VM with Go 1.24.7, on 2026-11-18.
+Speed, failover, and overload numbers are in the comparison below. Method, raw data,
+limitations, and the earlier speed runs are in [docs/benchmarks.md](docs/benchmarks.md).
 
 | What | Result |
 |---|---|
-| Added first-token latency, instant mock, 200–1,000 streams/s | **+0.2 ms p50**, +1–3 ms p99 |
-| Gateway CPU per 64-token stream | ~0.45 ms (including the access log) |
-| Provider failing 20% before streaming and 4% mid-stream | Client success **77.2% → 96.9%**: all 820 early failures failed over invisibly; all 125 mid-stream failures reported in-band, none retried |
-| Dead primary provider (never answers) | Median TTFT **2,052 ms → 52 ms** with the circuit breaker |
 | 4,500 clients disconnecting mid-stream | Upstream requests still active afterwards: **0**; goroutines **7 → 7** |
 | ~4,000 concurrent open streams | ~4.1 goroutines and ~80 KB RSS per stream |
-| 4× more streams offered than the concurrency limit | Excess rejected immediately; admitted streams kept p99 TTFT at 72 ms |
 
 The benchmarks also *changed* the code. The fault scenario exposed a circuit-breaker bug,
 the black-hole scenario exposed a retry-budget rule that blocked healthy failover, and a
@@ -54,27 +51,31 @@ memory profile led to pooling stream buffers. The details are in
 ## Compared with LiteLLM and Bifrost
 
 LiteLLM v1.112.1 and Bifrost v2.8.0, both open source, were measured beside ModelMesh on
-another machine (a 6-core desktop, in Docker): the same mock providers, the same load, and
-one CPU for each gateway. Medians of 5 rounds:
+2026-12-05, on another machine (a 6-core desktop, in Docker, Go 1.27.3): the same mock
+providers, the same load, and one CPU for each gateway. Medians of 5 rounds:
 
 | What | ModelMesh | LiteLLM | Bifrost |
 |---|---|---|---|
 | Gateway CPU per 64-token stream, instant mock, 10 streams/s | 0.58 ms | 37.2 ms | 2.66 ms |
 | Added first-token latency, same load | +0.34 ms | +25 ms | +1.8 ms |
-| Capacity run on one CPU, instant mock: streams/s (CPU used) | 2,145/s (72%) | 23/s (80%) | 408/s (81%) |
+| Capacity run on one CPU, realistic streams: streams/s (CPU used) | 458/s (76%) | 14/s (78%) | 124/s (79%) |
 | Memory when idle | 10 MB | 1,061 MB | 219 MB |
 | Provider failing 20% before streaming and 4% mid-stream, 10 streams/s: client success (direct: 73.3%) | 96.5% | 96.3% | 96.3% |
 | Dead primary provider (never answers), 10 streams/s: median TTFT | 52 ms | 2,087 ms | 2,053 ms |
 | 4× more streams offered than a limit of 60 | 25% served, the rest get an immediate 503 | 25% served, the rest get an immediate 503 | all served: no limit on open streams |
 
+In the realistic streams (the mock waits 200 ± 100 ms before the first token, then sends
+100 tokens at 50 per second), LiteLLM added 21 ms to a first-token wait of about 250 ms;
+ModelMesh and Bifrost added less than the mock's own jitter.
+
 The gateways still differ in places: Bifrost's circuit breaker is an Enterprise feature,
 and LiteLLM's cooldown does not trigger at this load with its defaults. Those differences,
 the method, the limitations, and every other test are in
 [docs/comparison.md](docs/comparison.md); the raw results are beside it, and
-`scripts/compare.sh` reruns the comparison. The ModelMesh numbers there differ from the
-highlights above: another machine, Go version, and method.
+`scripts/compare.sh` reruns the comparison. Its ModelMesh numbers differ from those in
+[docs/benchmarks.md](docs/benchmarks.md): another machine, Go version, and method.
 
-## Quick start (₹0)
+## Quick start
 
 Requires Go 1.24 or newer; the code has no other dependencies. The `make` targets also
 need `make`, and the demo needs bash, curl, and jq.
@@ -124,14 +125,15 @@ described in [docs/configuration.md](docs/configuration.md).
 ## Features
 
 - **API:** an OpenAI Chat Completions subset, streaming and non-streaming. ModelMesh
-  rewrites the model alias and forwards every other field unchanged ([docs/api.md](docs/api.md)).
-- **Routing:** each alias maps to a list of providers.
+  rewrites the model alias, asks for usage on streams, and passes every other field on
+  with its value unchanged ([docs/api.md](docs/api.md)).
+- **Routing:** each alias maps to a list of targets, each a model on a provider.
   - Tried in order, or ranked for each request by a goal: `fastest` (a wait learned from
-    each provider's answers and its load), `cheapest` (the price of this request), or
-    `best` (a quality you set). A provider that has gone silent is tried last
+    each target's answers and its load), `cheapest` (the price of this request), or
+    `best` (a quality you set). A target that has gone silent is tried last
     ([Routing goals](docs/configuration.md#routing-goals)).
-  - Failover to a target (a model on a provider) not yet tried is immediate, also when
-    it is another model on a provider already tried.
+  - Failover to a target not yet tried is immediate, also when it is another model on a
+    provider already tried.
   - Retrying a target that already failed waits a full-jitter backoff and is limited by
     a retry budget, so a failing provider can't set off a retry storm.
 - **Reliability:**
@@ -148,15 +150,15 @@ described in [docs/configuration.md](docs/configuration.md).
   - flush coalescing that never holds back a complete event;
   - client disconnects propagated upstream in under 1 ms (measured in tests);
   - upstream connections reused after `[DONE]`.
-- **Accounting:** usage is always requested upstream, and the extra usage chunk is
-  stripped unless the client asked for it. Estimates are labelled as estimates. An
-  optional price table gives a cost estimate.
+- **Accounting:** usage is always requested upstream for streams, and the extra usage
+  chunk is stripped unless the client asked for it. Estimates are labelled as
+  estimates. An optional price table gives a cost estimate.
 - **Observability:** a JSON access log with no prompts or keys, Prometheus metrics,
   pprof, and a provider status endpoint ([docs/operations.md](docs/operations.md)).
 - **Operations:**
   - validated JSON config that reports every error at once and rejects unknown fields
     ([docs/configuration.md](docs/configuration.md));
-  - secrets taken only from the environment;
+  - secrets taken from the environment or a key file, never from the config file;
   - `/healthz` and `/readyz` endpoints;
   - graceful drain of in-flight streams on SIGTERM;
   - Dockerfile, Compose file, and CI.
@@ -188,12 +190,13 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 116 tests (43 of them gateway failure-matrix and lifecycle tests) and 88%
+- **Size:** 118 tests (45 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
-- **No fakes of `net/http`:** gateway tests run the real handler against real `mockllm`
-  servers over loopback HTTP.
-- **Deterministic time:** time-dependent primitives use injected clocks, so their tests
-  never sleep.
+- **No fakes of `net/http`:** gateway tests run the real handler against real HTTP
+  servers over loopback: `mockllm`, or a small handler where a test needs an answer the
+  mock cannot give.
+- **Deterministic time:** the breaker, cooldown, retry budget, and token bucket take an
+  injected clock, so their tests never sleep.
 - **Sensitive regression tests:** every regression test for a bug found during
   development was checked to *fail* against the buggy code.
 - **Coverage:**
@@ -218,19 +221,8 @@ flowchart LR
 | Ollama 0.40.19 (`llama3.2:1b`) | Plain and streamed answers, and failover to `mock-a` while Ollama is stopped, with `configs/ollama.json` as it is. With 0.40.22, tool calls: plain and streamed, the turn that sends the tool's result back, and failover from a provider that is down |
 | llama.cpp server b12823 (`llama3.2:1b`) | The same checks, with a copy of `configs/ollama.json` that points at the server |
 | vLLM 0.34.0 (`Qwen2.5-0.5B-Instruct`) | The same checks, with a copy of `configs/ollama.json`; also the breaker opening while vLLM restarted and closing after one trial request |
-| Hosted OpenAI-compatible APIs | NVIDIA (`moonshotai/kimi-k3.1-pro`) and Groq (`openai/gpt-oss-20b`), 2026-12-14: plain and streamed answers, with and without the usage chunk; tool calls, plain and streamed, and the turn that sends the tool's result back; failover from a provider that is down, and to `mock-a` after a wrong model name or a wrong key. Groq passed all of them in one run; NVIDIA over two runs, as it sometimes answered 429 (passed on to the client) or 503 (retried). Groq puts `usage` on its last answer chunk even when the client did not ask, and the gateway passes it on. Optional and **paid**; never needed for development. `configs/hosted-optional.json` is an example only. |
+| Hosted OpenAI-compatible APIs | NVIDIA (`moonshotai/kimi-k3.1-pro`) and Groq (`openai/gpt-oss-20b`), 2026-12-14: plain and streamed answers, with and without the usage chunk; tool calls, plain and streamed, and the turn that sends the tool's result back; failover from a provider that is down, and to `mock-a` after a wrong model name or a wrong key. Groq passed all of them in one run; NVIDIA over two runs, as it sometimes answered 429 (passed on to the client) or 503 (retried). Groq puts `usage` on its last answer chunk even when the client did not ask, and the gateway passes it on. Optional; hosted APIs may charge, and both checks ran on free-tier keys. Never needed for development. `configs/hosted-optional.json` is an example only. |
 | Docker image / Compose | Built and run with Docker 29.9.3 and Compose 5.7.0: failover, streaming, `/metrics`, the Prometheus profile (3.16.0), non-root containers, the health check, and long streams draining on stop ([Shutdown](docs/operations.md#shutdown)) |
-
-## Zero-cost by design
-
-- There are no paid APIs, services, or tools.
-- The only optional runtime pieces are free: Docker Engine or Podman, Ollama with local
-  models, and Prometheus.
-- The comparison runs LiteLLM and Bifrost from their free, open-source images, locally,
-  against the mock providers.
-- CI uses standard GitHub-hosted runners, which GitHub documents as free for public
-  repositories. Don't switch to larger runners: they are billed even on public
-  repositories.
 
 ## Limitations and future work
 

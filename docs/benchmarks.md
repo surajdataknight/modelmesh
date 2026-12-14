@@ -1,7 +1,8 @@
 # Benchmarks
 
-All numbers below were **measured**, on the machine described here, with the code in this
-repository. The raw results (JSON per run, plus a text summary) are in
+All numbers below were **measured** on 2026-11-18, on the machine described here, with
+the code of that day; later changes to the code were not measured again. The raw results
+(JSON per run, plus a text summary) are in
 [`benchmark-results/2026-11-18/`](benchmark-results/2026-11-18/). To reproduce them:
 
 ```sh
@@ -190,7 +191,7 @@ fixed and pinned by a regression test.
    The breaker now opens once in the same run instead of four times.
    (`TestBreakerCountsStreamSuccessAtCommit`)
 2. **The retry budget also charged failovers.** In the black-hole scenario this produced
-   **33.9%** success even though mock-b was healthy. Failover to an untried provider is
+   **33.9%** success even though mock-b was healthy. Failover to an untried target is
    now free, and only repeat attempts spend budget. Success is now 100%.
    (`TestFailoverDoesNotSpendRetryBudget`)
 3. **Per-stream read buffers.** A memory profile showed `bufio.NewReaderSize` at 36% of
