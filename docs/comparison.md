@@ -127,7 +127,7 @@ networking.
 
 ## 2. Realistic streams
 
-The mock waits 200 ± 100 ms before the first token, then sends 100 tokens at 50 per
+The mock waits 200 to 300 ms before the first token, then sends 100 tokens at 50 per
 second (about 2.3 s per stream).
 
 | Rate | | TTFT p50 | TTFT p99 | Total p99 | CPU per request | Busy | Peak memory |

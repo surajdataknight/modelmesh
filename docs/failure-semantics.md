@@ -1,8 +1,8 @@
 # Failure semantics
 
 This is ModelMesh's behavioral contract. The last column names the tests that pin each
-row (— means no test yet). They are in `internal/gateway/*_test.go`, except
-`TestInspectChunk` (`internal/api`) and `TestReaderEventTooLarge` (`internal/sse`).
+row. They are in `internal/gateway/*_test.go`, except `TestInspectChunk` (`internal/api`)
+and `TestReaderEventTooLarge` (`internal/sse`).
 
 **Commit point**: the moment the gateway sends response headers and the first
 upstream event (for streams) or the full validated body (for non-streaming requests).

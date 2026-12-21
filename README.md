@@ -23,8 +23,9 @@ client ──► modelmesh ──► provider A   (fails before the first byte? 
 Every gateway retries. The hard part with streaming is deciding *when* a retry is still
 safe. ModelMesh's rule is the **commit point**:
 
-- **Before the first byte** reaches the client, any upstream failure can be retried or
-  failed over, and the client never sees it.
+- **Before the first byte** reaches the client, a provider failure can be retried or
+  failed over without the client seeing it. A request the provider rejects as invalid,
+  such as a 400, is not retried: the client gets that error.
 - **After the first byte,** nothing is retried, because that would duplicate tokens and
   double-bill. The failure is reported as a final SSE error event, and the stream closes
   without `[DONE]`.
@@ -64,7 +65,7 @@ providers, the same load, and one CPU for each gateway. Medians of 5 rounds:
 | Dead primary provider (never answers), 10 streams/s: median TTFT | 52 ms | 2,087 ms | 2,053 ms |
 | 4× more streams offered than a limit of 60 | 25% served, the rest get an immediate 503 | 25% served, the rest get an immediate 503 | all served: no limit on open streams |
 
-In the realistic streams (the mock waits 200 ± 100 ms before the first token, then sends
+In the realistic streams (the mock waits 200 to 300 ms before the first token, then sends
 100 tokens at 50 per second), LiteLLM added 21 ms to a first-token wait of about 250 ms;
 ModelMesh and Bifrost added less than the mock's own jitter.
 
@@ -132,7 +133,8 @@ The gateway alone is published as an image for Intel/AMD and ARM,
 `ghcr.io/surajdataknight/modelmesh`: see
 [Container image](docs/operations.md#container-image).
 
-Any OpenAI SDK works: set `base_url` to `http://localhost:8080/v1`.
+OpenAI SDKs work for Chat Completions: set `base_url` to `http://localhost:8080/v1` and
+use a ModelMesh key, here `sk-dev-local-key`, as the API key.
 
 To use your own providers and aliases, edit a copy of `configs/local.json`. Every field is
 described in [docs/configuration.md](docs/configuration.md).
@@ -159,7 +161,8 @@ described in [docs/configuration.md](docs/configuration.md).
   - per-provider and global concurrency limits with immediate load shedding;
   - a per-key token bucket.
 - **Streaming:**
-  - one goroutine per stream, with no channels;
+  - one goroutine reads and writes each stream, with no channels (`net/http` adds about
+    three more);
   - backpressure through TCP flow control;
   - rolling per-write deadlines that cut off clients who stop reading;
   - flush coalescing that never holds back a complete event;
@@ -175,9 +178,11 @@ described in [docs/configuration.md](docs/configuration.md).
   - validated JSON config that reports every error at once and rejects unknown fields
     ([docs/configuration.md](docs/configuration.md));
   - secrets taken from the environment or a key file, never from the config file;
+  - an optional `hide_upstream` setting that keeps the provider and upstream model names
+    from clients;
   - `/healthz` and `/readyz` endpoints;
   - graceful drain of in-flight streams on SIGTERM;
-  - Dockerfile, Compose file, and CI.
+  - Dockerfile, published container image, Compose file, and CI.
 
 ## Architecture
 
@@ -188,7 +193,7 @@ flowchart LR
     R --> S[stream proxy: commit point · watchdog · in-band errors]
     S --> P1[provider A]
     S --> P2[provider B]
-    S -.-> M[metrics · logs · pprof on 127.0.0.1]
+    S -.-> M[logs on stdout · metrics, status page, pprof on 127.0.0.1]
 ```
 
 `internal/` is split into a few packages:
@@ -198,9 +203,9 @@ flowchart LR
 | `config` | Configuration loading and validation |
 | `api` | The OpenAI dialect: request validation and rewriting, chunk inspection |
 | `sse` | Zero-allocation SSE parser |
-| `resilience` | Breaker, budget, backoff, limiters (with clock injection) |
-| `provider` | Upstream transport and per-provider state |
-| `gateway` | Handlers, routing, streaming, server lifecycle |
+| `resilience` | Breaker, cooldown, retry budget, backoff, limiters (with clock injection) |
+| `provider` | Upstream transport and each provider's concurrency limit |
+| `gateway` | Handlers, routing, streaming, server lifecycle, status page |
 | `metrics` | Prometheus text format |
 | `mock` | The fault-injecting provider |
 
@@ -220,6 +225,7 @@ flowchart LR
   - 429 cooldown;
   - breaker open, half-open, and close;
   - retry budget;
+  - routing goals, and a silent target tried last;
   - client disconnect, slow consumer, slow upload;
   - overload;
   - graceful shutdown and grace expiry;
@@ -238,14 +244,14 @@ flowchart LR
 | llama.cpp server b12823 (`llama3.2:1b`) | The same checks, with a copy of `configs/ollama.json` that points at the server |
 | vLLM 0.34.0 (`Qwen2.5-0.5B-Instruct`) | The same checks, with a copy of `configs/ollama.json`; also the breaker opening while vLLM restarted and closing after one trial request |
 | Hosted OpenAI-compatible APIs | NVIDIA (`moonshotai/kimi-k3.1-pro`) and Groq (`openai/gpt-oss-20b`), 2026-12-14: plain and streamed answers, with and without the usage chunk; tool calls, plain and streamed, and the turn that sends the tool's result back; failover from a provider that is down, and to `mock-a` after a wrong model name or a wrong key. Groq passed all of them in one run; NVIDIA over two runs, as it sometimes answered 429 (passed on to the client) or 503 (retried). Groq puts `usage` on its last answer chunk even when the client did not ask, and the gateway passes it on. Optional; hosted APIs may charge, and both checks ran on free-tier keys. Never needed for development. `configs/hosted-optional.json` sets up the Groq model with `mock-a` as the fallback. |
-| Docker image / Compose | Built and run with Docker 29.9.3 and Compose 5.7.0: failover, streaming, `/metrics`, the Prometheus profile (3.16.0), non-root containers, the health check, and long streams draining on stop ([Shutdown](docs/operations.md#shutdown)) |
+| Docker image / Compose | Built and run with Docker 29.9.3 and Compose 5.7.0: failover, streaming, `/metrics`, the Prometheus profile (3.16.0), non-root containers, the health check, and long streams draining on stop ([Shutdown](docs/operations.md#shutdown)). The published `v1.0.0` image answered requests on Intel/AMD; on ARM, emulated, only that it starts was checked |
 
 ## Limitations and future work
 
 1. **Second API dialect:** an Anthropic Messages adapter, which would introduce a
    provider interface.
 2. **Routing limits:** goals compare list prices only (no prompt-cache or batch prices),
-   and only streams are watched for a silent provider.
+   and only streams are watched for a silent target.
 3. **HTTP/2 to upstreams:** would remove two goroutines per open stream.
 4. **OpenTelemetry tracing:** this would be the first dependency, if justified.
 5. **Hot config reload, and key rotation without restart.**
