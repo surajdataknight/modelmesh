@@ -128,6 +128,10 @@ docker compose up --build -d   # gateway on :8080, mocks on :9001 and :9002
 docker compose down            # stop and remove the containers
 ```
 
+The gateway alone is published as an image for Intel/AMD and ARM,
+`ghcr.io/surajdataknight/modelmesh`: see
+[Container image](docs/operations.md#container-image).
+
 Any OpenAI SDK works: set `base_url` to `http://localhost:8080/v1`.
 
 To use your own providers and aliases, edit a copy of `configs/local.json`. Every field is

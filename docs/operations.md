@@ -153,6 +153,21 @@ close the admin listener. Docker's default wait is shorter, so long streams woul
 empty base, running as user 65532. The `mock` target (`docker build --target mock .`)
 holds only `mockllm`, for the two mocks in `docker-compose.yml`.
 
+Each release is also published for Intel/AMD and ARM. To run it with your own config,
+`my.json` in the current folder:
+
+```sh
+docker run --rm --stop-timeout 40 -p 127.0.0.1:8080:8080 \
+  -e MODELMESH_API_KEYS=dev:sk-dev-local-key \
+  -v "$PWD/my.json:/etc/modelmesh/my.json:ro" \
+  ghcr.io/surajdataknight/modelmesh:latest -config /etc/modelmesh/my.json
+```
+
+An address on `127.0.0.1` cannot be reached from outside the container. If the config sets
+`listen` to one, as `configs/local.json` does, change it to `0.0.0.0:8080`. For the status
+page, set `admin_listen` to `0.0.0.0:9090` and add `-p 127.0.0.1:9090:9090`. Pass each
+provider's key with another `-e`.
+
 The image has no shell or curl, so its health check runs
 `modelmesh -probe http://127.0.0.1:8080/readyz` every 10 s; `-probe` exits 0 on a 200,
 else 1. If the config listens on another port or uses TLS, set the check in Compose to
