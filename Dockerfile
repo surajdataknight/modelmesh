@@ -3,13 +3,16 @@
 # non-root user. Works with Docker Engine or Podman (both free).
 # The default target is the gateway alone; the "mock" target is the mock
 # provider that docker-compose.yml runs next to it.
-FROM golang:1.24-alpine AS build
+# Go runs on the build machine and compiles for the image's platform, so an
+# image for another processor type needs no emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod ./
 RUN go mod download
 COPY . .
-ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/ ./cmd/modelmesh ./cmd/mockllm \
+ARG VERSION=dev TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/ ./cmd/modelmesh ./cmd/mockllm \
  && apk add --no-cache ca-certificates
 
 FROM scratch AS mock
