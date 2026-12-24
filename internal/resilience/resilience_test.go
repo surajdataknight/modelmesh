@@ -2,6 +2,7 @@ package resilience
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -111,21 +112,99 @@ func TestBreakerLateFailure(t *testing.T) {
 	b := NewBreaker(2, time.Second, 1, clk.Now, nil)
 	var streams [3]Ticket
 	for i := range streams {
-		streams[i], _ = b.Allow()
-		b.Done(streams[i], Success) // stream started
+		streams[i] = startStream(t, b)
 	}
-	b.Fail(streams[0]) // ...and broke later
+	b.StreamEnded(streams[0], Failure)
 	if b.State() != Closed {
 		t.Fatal("one late failure must not trip a threshold-2 breaker")
 	}
-	b.Fail(streams[1])
+	b.StreamEnded(streams[1], Failure)
 	if b.State() != Open {
 		t.Fatal("two consecutive failures must trip it")
 	}
-	b.Fail(streams[2]) // late failures while open are ignored
+	b.StreamEnded(streams[2], Failure) // late failures while open are ignored
 	clk.Advance(time.Second)
 	if !allow(b) {
 		t.Fatal("expected half-open probe")
+	}
+}
+
+// A threshold-3 breaker opens when three streams that started one after
+// another all broke. In events, "1+" starts stream 1, "1x" breaks it, "1."
+// finishes it, "1-" is its client leaving, and "ok" is a plain answer.
+func TestBreakerBrokenStreams(t *testing.T) {
+	cases := []struct {
+		name, events string
+		want         State
+	}{
+		{"two broke", "1+ 1x 2+ 2x", Closed},
+		{"three broke", "1+ 1x 2+ 2x 3+ 3x", Open},
+		{"plain answers between them", "1+ 1x ok 2+ 2x ok 3+ 3x", Open},
+		{"a clean stream restarts the count", "1+ 1x 2+ 2x 3+ 3. 4+ 4x 5+ 5x", Closed},
+		{"three broke after a clean one", "1+ 1x 2+ 2. 3+ 3x 4+ 4x 5+ 5x", Open},
+		{"a client that leaves does not count", "1+ 1x 2+ 2- 3+ 3x", Closed},
+		{"nor does it restart the count", "1+ 1x 2+ 2- 3+ 3x 4+ 4x", Open},
+		{"side by side, all broke", "1+ 2+ 3+ 3x 1x 2x", Open},
+		{"side by side, the broken ones end first", "1+ 2+ 3+ 4+ 5+ 6+ 1x 3x 4x 6x 2. 5.", Closed},
+		{"side by side, one long stream does not hide the rest", "1+ 2+ 3+ 4+ 5+ 6+ 2x 3x 4x 5x 6x", Open},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := NewBreaker(3, time.Second, 1, newClock().Now, nil)
+			streams := map[byte]Ticket{}
+			for _, ev := range strings.Fields(c.events) {
+				if ev == "ok" {
+					run(t, b, Success)
+					continue
+				}
+				switch id := ev[0]; ev[1] {
+				case '+':
+					streams[id] = startStream(t, b)
+				case 'x':
+					b.StreamEnded(streams[id], Failure)
+				case '.':
+					b.StreamEnded(streams[id], Success)
+				case '-':
+					b.StreamEnded(streams[id], Ignore)
+				}
+			}
+			if b.State() != c.want {
+				t.Fatalf("state = %v, want %v", b.State(), c.want)
+			}
+		})
+	}
+}
+
+// A probe's stream closes the breaker when it starts. If it then breaks, the
+// provider has not recovered; if not, the count starts afresh.
+func TestBreakerProbeStream(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		end  Result
+		want State
+	}{{"broke", Failure, Open}, {"finished", Success, Closed}, {"client left", Ignore, Closed}} {
+		t.Run(c.name, func(t *testing.T) {
+			clk := newClock()
+			b := NewBreaker(3, time.Second, 1, clk.Now, nil)
+			for range 3 {
+				b.StreamEnded(startStream(t, b), Failure)
+			}
+			clk.Advance(time.Second)
+			probe := startStream(t, b)
+			if b.State() != Closed {
+				t.Fatalf("state = %v after the probe's stream started, want closed", b.State())
+			}
+			for range 2 {
+				b.StreamEnded(startStream(t, b), Failure)
+			}
+			if b.State() != Closed {
+				t.Fatalf("state = %v after two other streams broke, want closed", b.State())
+			}
+			b.StreamEnded(probe, c.end)
+			if b.State() != c.want {
+				t.Fatalf("state = %v, want %v", b.State(), c.want)
+			}
+		})
 	}
 }
 
@@ -186,14 +265,14 @@ func TestBreakerIgnoresStaleResultsWhileHalfOpen(t *testing.T) {
 // in the closed round that follows its recovery.
 func TestBreakerIgnoresStaleResultsAfterRecovery(t *testing.T) {
 	// recovered returns a breaker (threshold 2) that opened and closed again
-	// while old, admitted before it opened, was still running. If started,
-	// old was already counted as a success, like a stream that has begun.
-	recovered := func(t *testing.T, started bool) (b *Breaker, old Ticket) {
+	// while old, admitted before it opened, was still running, and so were two
+	// streams.
+	recovered := func(t *testing.T) (b *Breaker, old Ticket, streams [2]Ticket) {
 		clk := newClock()
 		b = NewBreaker(2, time.Second, 1, clk.Now, nil)
 		old, _ = b.Allow()
-		if started {
-			b.Done(old, Success)
+		for i := range streams {
+			streams[i] = startStream(t, b)
 		}
 		run(t, b, Failure)
 		run(t, b, Failure) // trips
@@ -202,27 +281,41 @@ func TestBreakerIgnoresStaleResultsAfterRecovery(t *testing.T) {
 		if b.State() != Closed {
 			t.Fatalf("state = %v, want closed", b.State())
 		}
-		return b, old
+		return b, old, streams
 	}
 
 	t.Run("failure", func(t *testing.T) {
-		b, old := recovered(t, false)
+		b, old, _ := recovered(t)
 		run(t, b, Failure)
 		b.Done(old, Failure)
 		if b.State() != Closed {
 			t.Fatal("old failure counted toward tripping the recovered breaker")
 		}
 	})
-	t.Run("late failure", func(t *testing.T) {
-		b, old := recovered(t, true)
-		run(t, b, Failure)
-		b.Fail(old)
+	t.Run("broken streams", func(t *testing.T) {
+		b, _, streams := recovered(t)
+		for _, tk := range streams {
+			b.StreamEnded(tk, Failure)
+		}
 		if b.State() != Closed {
-			t.Fatal("old stream's late failure counted toward tripping the recovered breaker")
+			t.Fatal("old streams that broke tripped the recovered breaker")
+		}
+	})
+	t.Run("a broken stream before it opened, one after", func(t *testing.T) {
+		clk := newClock()
+		b := NewBreaker(2, time.Second, 1, clk.Now, nil)
+		b.StreamEnded(startStream(t, b), Failure)
+		run(t, b, Failure)
+		run(t, b, Failure) // trips
+		clk.Advance(time.Second)
+		run(t, b, Success) // probe closes it
+		b.StreamEnded(startStream(t, b), Failure)
+		if b.State() != Closed {
+			t.Fatal("a stream that broke before the breaker opened counted after its recovery")
 		}
 	})
 	t.Run("success", func(t *testing.T) {
-		b, old := recovered(t, false)
+		b, old, _ := recovered(t)
 		run(t, b, Failure)
 		b.Done(old, Success)
 		run(t, b, Failure)
@@ -296,6 +389,16 @@ func run(t *testing.T, b *Breaker, r Result) {
 		t.Fatal("attempt not allowed")
 	}
 	b.Done(tk, r)
+}
+
+// startStream admits one attempt and starts its stream.
+func startStream(t *testing.T, b *Breaker) Ticket {
+	t.Helper()
+	tk, ok := b.Allow()
+	if !ok {
+		t.Fatal("stream not allowed")
+	}
+	return b.StreamStarted(tk)
 }
 
 // allow reports whether b admits an attempt; the attempt is never finished.

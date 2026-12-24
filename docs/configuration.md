@@ -48,7 +48,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `retry.budget_min_per_second` | `5` | Retry-budget floor for low traffic |
 | `retry.default_cooldown` | `"1s"` | Cooldown after a 429 without `Retry-After` (each model on each provider has its own) |
 | `retry.max_cooldown` | `"1m"` | Cap on any `Retry-After` |
-| `breaker.failure_threshold` | `5` | Consecutive failures that open a breaker (each model on each provider has its own) |
+| `breaker.failure_threshold` | `5` | Consecutive failures that open a breaker (each model on each provider has its own). Streams that break after their first event are counted on their own: this many that started one after another open it too ([details](failure-semantics.md#upstream-failures-after-the-commit-point-streams)) |
 | `breaker.open_duration` | `"10s"` | Time before a half-open probe |
 | `breaker.half_open_probes` | `1` | Concurrent probes while half-open |
 | `providers[].name` | required | `[A-Za-z0-9][A-Za-z0-9._:/-]*`, unique |

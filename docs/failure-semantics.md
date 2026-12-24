@@ -1,8 +1,9 @@
 # Failure semantics
 
 This is ModelMesh's behavioral contract. The last column names the tests that pin each
-row. They are in `internal/gateway/*_test.go`, except `TestInspectChunk` (`internal/api`)
-and `TestReaderEventTooLarge` (`internal/sse`).
+row. They are in `internal/gateway/*_test.go`, except `TestInspectChunk` (`internal/api`),
+`TestReaderEventTooLarge` (`internal/sse`), and `TestBreakerBrokenStreams` and
+`TestBreakerProbeStream` (`internal/resilience`).
 
 **Commit point**: the moment the gateway sends response headers and the first
 upstream event (for streams) or the full validated body (for non-streaming requests).
@@ -56,6 +57,20 @@ data: {"error":{"message":"upstream stream stalled","type":"timeout_error","para
 | Event larger than `max_event_bytes` | `upstream_malformed_response` | no | closed | failure | `TestReaderEventTooLarge` |
 | `timeouts.request` reached | `request_timeout` | no | cancelled | ignored | `TestRequestDeadlineEndsStreamInBand` |
 | Shutdown grace period expires | `gateway_shutdown` | no | cancelled | ignored | `TestShutdownGraceExpiryEndsStreamsWithErrorEvent` |
+
+A stream counts as a success for the breaker as soon as it starts, so the breaks above are
+counted on their own (`TestBrokenStreamsOpenBreaker`, `TestBreakerBrokenStreams`):
+
+- `failure_threshold` streams that started one after another and all broke open the
+  breaker. Plain answers in between do not matter.
+- A stream that ends cleanly restarts the count. One that its client left, or that
+  `timeouts.request` or a shutdown ended, is left out of it.
+- The order is that of their starts, because a broken stream ends sooner than a clean one:
+  a provider that breaks some of many streams running side by side is not taken for a dead
+  one (`TestSomeBrokenStreamsLeaveBreakerClosed`). With streams running side by side, it can
+  take more broken ones in a row than `failure_threshold`, usually less than twice as many.
+- If the stream of a half-open probe breaks, the breaker opens again at once
+  (`TestBreakerProbeStream`).
 
 ## Client-side events
 

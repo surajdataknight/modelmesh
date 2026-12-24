@@ -68,7 +68,8 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 	// not when the stream ends. Recording successes only at stream end while
 	// failures are recorded instantly makes a consecutive-failure breaker
 	// trip on a modestly flaky provider (found by the faults benchmark).
-	t.br.Done(a.tk, resilience.Success)
+	// How the stream ends is recorded on its own, by StreamEnded below.
+	a.tk = t.br.StreamStarted(a.tk)
 	// The idle window covers only waits on the provider: time spent writing to
 	// a slow client must not count against it.
 	wd.kick()
@@ -120,8 +121,9 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 			break
 		}
 		if string(ev) == "[DONE]" {
+			// The provider finished its answer, whether or not this write works.
 			if err := cw.raw(doneEvent); err != nil {
-				result, outcome = resilience.Ignore, writeOutcome(err)
+				outcome = writeOutcome(err)
 			}
 			// Read the (tiny) rest of the body, normally just the chunked
 			// terminator, so the upstream connection returns to the pool
@@ -156,9 +158,7 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 		resultLabel = "stream_" + outcome
 	}
 	g.m.attempts.With(p.Name, resultLabel).Inc()
-	if result == resilience.Failure {
-		t.br.Fail(a.tk) // the stream broke after it had started
-	}
+	t.br.StreamEnded(a.tk, result)
 	st.status, st.outcome = http.StatusOK, outcome
 	return true, nil
 }

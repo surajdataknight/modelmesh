@@ -134,6 +134,88 @@ func TestOtherModelSuccessesDoNotHideHungModel(t *testing.T) {
 	}
 }
 
+// setCut makes a mock break every stream (1) or none (0) from now on.
+func (h *harness) setCut(name string, rate float64) {
+	h.t.Helper()
+	p := h.mocks[name].Profile()
+	p.CutRate = rate
+	if err := h.mocks[name].SetProfile(p); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestBrokenStreamsOpenBreaker(t *testing.T) {
+	h := newHarness(t, []mockSpec{healthy("a"), healthy("b")},
+		func(c *config.Config) { c.Breaker.OpenDuration = config.Duration(300 * time.Millisecond) })
+	send := func() (string, streamResult) {
+		resp := h.post(context.Background(), chatBody("m", true, ""))
+		return resp.Header.Get("X-ModelMesh-Provider"), readStream(resp)
+	}
+	state := func(want string) func() bool {
+		return func() bool { return h.breaker("a", "mock-small") == want }
+	}
+
+	if from, r := send(); from != "a" || !r.done {
+		t.Fatalf("stream from %q = %+v; want a clean one from a", from, r)
+	}
+	eventually(t, "clean stream recorded", func() bool { return h.gw.m.inflight.Value() == 0 })
+
+	// Now every stream of a starts well and then breaks: the fifth is the last.
+	h.setCut("a", 1)
+	for i := range 5 {
+		if from, r := send(); from != "a" || r.done || r.errEv == nil {
+			t.Fatalf("stream %d from %q = %+v; want a broken one from a", i+1, from, r)
+		}
+	}
+	eventually(t, "breaker open after 5 broken streams", state("open"))
+	if from, r := send(); from != "b" || !r.done {
+		t.Fatalf("stream from %q = %+v; want a clean one from b", from, r)
+	}
+
+	// The probe's stream breaks too: one is enough to open it again.
+	time.Sleep(350 * time.Millisecond)
+	if from, r := send(); from != "a" || r.done {
+		t.Fatalf("probe from %q = %+v; want a broken stream from a", from, r)
+	}
+	eventually(t, "breaker open again after the probe's stream broke", state("open"))
+
+	h.setCut("a", 0)
+	time.Sleep(350 * time.Millisecond)
+	for range 2 {
+		if from, r := send(); from != "a" || !r.done {
+			t.Fatalf("after recovery: stream from %q = %+v; want a clean one from a", from, r)
+		}
+	}
+	if !state("closed")() {
+		t.Fatal("breaker still open after a clean stream")
+	}
+}
+
+func TestSomeBrokenStreamsLeaveBreakerClosed(t *testing.T) {
+	// 12 streams run side by side and every other one breaks half-way, so all
+	// 6 broken ones end before the first clean one does. That is a provider
+	// with half its streams intact, not a dead one.
+	h := newHarness(t, []mockSpec{{"a", func(p *mock.Profile) { p.TokensPerSecond = 20 }}}, nil)
+	var streams []*http.Response
+	for i := range 12 {
+		h.setCut("a", float64(i%2))
+		streams = append(streams, h.post(context.Background(), chatBody("a-only", true, "")))
+	}
+	clean := 0
+	for _, resp := range streams {
+		if readStream(resp).done {
+			clean++
+		}
+	}
+	if clean != 6 {
+		t.Fatalf("%d of 12 streams were clean, want 6", clean)
+	}
+	eventually(t, "all streams recorded", func() bool { return h.gw.m.inflight.Value() == 0 })
+	if n := h.gw.m.breakerTransitions.With("a", "mock-small", "open").Value(); n != 0 {
+		t.Fatalf("breaker opened %v times, want 0", n)
+	}
+}
+
 func TestSecondModelOnSameProviderIsFailover(t *testing.T) {
 	h := newTwoModelHarness(t, func(p *mock.Profile) { p.ErrorRate = 1 }, nil)
 	full := h.gw.budget.Tokens()

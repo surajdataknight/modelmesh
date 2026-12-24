@@ -43,6 +43,10 @@ const (
 // Breaker is a consecutive-failure circuit breaker with a bounded number of
 // concurrent half-open probes. Consecutive failures (rather than a rolling
 // error rate) keep the behavior easy to reason about and test.
+//
+// A stream is recorded twice: as a success when it starts, and again when it
+// ends. The breaker also opens when threshold streams that started one after
+// another have all broken, whatever other attempts did in between.
 type Breaker struct {
 	mu        sync.Mutex
 	now       func() time.Time
@@ -53,6 +57,7 @@ type Breaker struct {
 	state    State
 	gen      uint64 // round number, bumped on every state change
 	failures int
+	group    *streamGroup // the group the next stream joins; nil starts a new one
 	openedAt time.Time
 	probes   int
 
@@ -60,8 +65,21 @@ type Breaker struct {
 }
 
 // Ticket identifies the round in which Allow admitted an attempt. A round
-// runs from one state change to the next.
-type Ticket struct{ gen uint64 }
+// runs from one state change to the next. Once a stream has started, its
+// ticket also holds its group.
+type Ticket struct {
+	gen   uint64
+	group *streamGroup
+}
+
+// streamGroup is threshold streams that started one after another; the breaker
+// opens when all of them have broken. They are grouped as they start, not as
+// they end: a broken stream ends sooner than a clean one, so in the order they
+// end, a provider that breaks one long stream in ten looks dead.
+type streamGroup struct {
+	room   int // streams that may still join
+	intact int // streams that have not broken, those still to join included
+}
 
 // NewBreaker returns a closed breaker. The optional onChange callback runs
 // after each state transition, outside the breaker's lock.
@@ -106,11 +124,17 @@ func (b *Breaker) Allow() (Ticket, bool) {
 // free a half-open probe slot it never took.
 func (b *Breaker) Done(t Ticket, r Result) {
 	b.mu.Lock()
+	from := b.state
+	b.done(t, r)
+	to := b.state
+	b.mu.Unlock()
+	b.notify(from, to)
+}
+
+func (b *Breaker) done(t Ticket, r Result) {
 	if t.gen != b.gen {
-		b.mu.Unlock()
 		return
 	}
-	from := b.state
 	switch b.state {
 	case Closed:
 		switch r {
@@ -133,22 +157,55 @@ func (b *Breaker) Done(t Ticket, r Result) {
 			b.trip()
 		}
 	}
+}
+
+// StreamStarted records that an allowed attempt has begun a valid stream. It
+// replaces Done with Success for that attempt, and must be followed by
+// StreamEnded with the ticket it returns.
+func (b *Breaker) StreamStarted(t Ticket) Ticket {
+	b.mu.Lock()
+	from := b.state
+	if t.gen == b.gen {
+		b.done(t, Success)
+		if from == HalfOpen {
+			// This probe has just closed the breaker. Alone in its group, it
+			// opens it again if its stream breaks.
+			t = Ticket{gen: b.gen, group: &streamGroup{intact: 1}}
+		} else {
+			if b.group == nil || b.group.room == 0 {
+				b.group = &streamGroup{room: b.threshold, intact: b.threshold}
+			}
+			b.group.room--
+			t.group = b.group
+		}
+	}
 	to := b.state
 	b.mu.Unlock()
 	b.notify(from, to)
+	return t
 }
 
-// Fail records a failure observed after the attempt was already resolved
-// with Done — for example a stream that broke after it had started and been
-// counted as a success. It counts toward tripping only while the breaker is
-// still Closed in the round that admitted the attempt.
-func (b *Breaker) Fail(t Ticket) {
+// StreamEnded records how a started stream ended: Success if the provider
+// finished it, Failure if it broke, Ignore if it was cut short for another
+// reason. Like Done, it drops the result of a stream from an earlier round.
+func (b *Breaker) StreamEnded(t Ticket, r Result) {
 	b.mu.Lock()
 	from := b.state
-	if t.gen == b.gen && b.state == Closed {
-		b.failures++
-		if b.failures >= b.threshold {
-			b.trip()
+	if g := t.group; g != nil && t.gen == b.gen {
+		switch r {
+		case Success:
+			if g == b.group {
+				b.group = nil // it can no longer open the breaker
+			}
+		case Failure:
+			g.intact--
+			if g.intact == 0 {
+				b.trip()
+			}
+		case Ignore:
+			if g == b.group {
+				g.room++ // the next stream takes its place
+			}
 		}
 	}
 	to := b.state
@@ -175,6 +232,7 @@ func (b *Breaker) trip() {
 	b.setState(Open)
 	b.openedAt = b.now()
 	b.failures = 0
+	b.group = nil
 	b.probes = 0
 }
 
