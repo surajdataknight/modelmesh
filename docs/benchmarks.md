@@ -187,9 +187,9 @@ fixed and pinned by a regression test.
    successes about 300 ms later. In the faults scenario that produced runs of "5
    consecutive failures" from a provider failing only 20% of the time. mock-a was skipped
    for 98.6% of requests, and its mid-stream faults were hidden by accident. Success is
-   now recorded at the commit point, and later breaks are counted on their own.
-   The breaker now opens once in the same run instead of four times.
-   (`TestBreakerCountsStreamSuccessAtCommit`)
+   now recorded at the commit point, which cut the openings in the same run from four to
+   one. Later breaks have since been counted on their own, and in a rerun on 2026-12-24
+   the breaker stayed closed. (`TestBreakerCountsStreamSuccessAtCommit`)
 2. **The retry budget also charged failovers.** In the black-hole scenario this produced
    **33.9%** success even though mock-b was healthy. Failover to an untried target is
    now free, and only repeat attempts spend budget. Success is now 100%.
