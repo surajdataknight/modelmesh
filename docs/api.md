@@ -82,7 +82,7 @@ Errors before the commit point use the OpenAI error envelope:
 | 429 | `rate_limit_exceeded` | Per-key rate limit |
 | 429 | `upstream_rate_limited` | Every target is cooling down after a 429 |
 | 4xx | (the upstream's own JSON body; `upstream_rejected_request` when that body is not JSON, or with `hide_upstream`) | Upstream rejected the request as invalid; forwarded, not retried |
-| 502 | `upstream_error`, `upstream_unreachable`, `upstream_interrupted`, `upstream_malformed_response`, `upstream_auth_failed`, `upstream_model_not_found` | Upstream failure after all attempts |
+| 502 | `upstream_error`, `upstream_unreachable`, `upstream_interrupted`, `upstream_malformed_response`, `upstream_auth_failed`, `upstream_model_not_found` | Upstream failure after all attempts (`upstream_auth_failed`: the provider refused the gateway's key, or the account or key is out of credit) |
 | 502 | `upstream_response_too_large` | Non-streaming upstream body over `limits.max_response_bytes`; not retried |
 | 503 | `gateway_overloaded` | Over `limits.max_concurrent_requests` |
 | 503 | `no_available_provider` | No target can be tried: each has an open breaker, is at capacity, or is cooling down after a 429 (if all are cooling down: 429 `upstream_rate_limited`) |

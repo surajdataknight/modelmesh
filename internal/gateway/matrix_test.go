@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -772,6 +773,7 @@ func TestAuthAndNotFoundAreNotRetriedOnSameTarget(t *testing.T) {
 		code   string
 	}{
 		{"401", http.StatusUnauthorized, "upstream_auth_failed"},
+		{"402", http.StatusPaymentRequired, "upstream_auth_failed"},
 		{"403", http.StatusForbidden, "upstream_auth_failed"},
 		{"404", http.StatusNotFound, "upstream_model_not_found"},
 	}
@@ -808,6 +810,22 @@ func TestAuthAndNotFoundAreNotRetriedOnSameTarget(t *testing.T) {
 				t.Fatalf("breaker after 3 failures = %s, want open", s)
 			}
 		})
+	}
+}
+
+func TestOutOfCreditFailsOverAndIsLogged(t *testing.T) {
+	var logs lockedBuffer
+	h := newTwoModelHarness(t, func(p *mock.Profile) { p.ErrorRate = 1; p.ErrorStatus = http.StatusPaymentRequired },
+		slog.New(slog.NewJSONHandler(&logs, nil)))
+	resp := h.post(context.Background(), chatBody("ab", true, ""))
+	r := readStream(resp)
+	if resp.StatusCode != 200 || resp.Header.Get("X-ModelMesh-Upstream-Model") != "b" || !r.done {
+		t.Fatalf("status=%d headers=%v stream=%+v", resp.StatusCode, resp.Header, r)
+	}
+	// The log must send the operator to the bill, not to the key.
+	const want = `"level":"ERROR","msg":"upstream provider account or key is out of credit","provider":"p","status":402`
+	if got := logs.String(); !strings.Contains(got, want) || strings.Contains(got, "credentials") {
+		t.Fatalf("log = %s\nwant %s", got, want)
 	}
 }
 

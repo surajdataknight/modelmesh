@@ -164,8 +164,8 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 //     another model on a provider already tried;
 //   - re-trying a target already tried for this request spends one
 //     retry-budget token and waits a full-jitter backoff;
-//   - a target that answered 401, 403 or 404 is not tried again for this
-//     request: the same call would get the same answer;
+//   - a target that answered 401, 402, 403 or 404 is not tried again for
+//     this request: the same call would get the same answer;
 //   - nothing is retried once a byte has been sent to the client.
 func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState) {
 	var last *failure

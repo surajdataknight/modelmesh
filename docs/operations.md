@@ -89,7 +89,8 @@ Prompts, completions, and key values are never logged; the `key` field is the ke
 configured name. A request to a model with a goal also has a `goal` field. Breaker
 transitions are logged with `provider` and `model`, at `warn` when a breaker opens and
 at `info` when it closes.
-Rejected provider credentials (401/403) are logged at `error`.
+Rejected provider credentials (401/403) and a provider account or key that is out of
+credit (402) are logged at `error`.
 
 ## Profiling
 

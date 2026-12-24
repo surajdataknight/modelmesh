@@ -108,6 +108,11 @@ func (g *Gateway) statusFailure(t target, resp *http.Response) *failure {
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		g.log.Error("upstream rejected provider credentials", "provider", p.Name, "status", code)
 		return newFailure(kindAuthError, "upstream provider rejected the gateway's credentials")
+	case code == http.StatusPaymentRequired:
+		// The operator's bill, not the client's mistake: handled like a
+		// rejected key, but the log names the real cause.
+		g.log.Error("upstream provider account or key is out of credit", "provider", p.Name, "status", code)
+		return newFailure(kindAuthError, "upstream provider refused the gateway's account")
 	case code == http.StatusNotFound:
 		return newFailure(kindNotFound, "upstream provider does not serve the configured model")
 	case code >= 400:
