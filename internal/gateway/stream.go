@@ -23,7 +23,7 @@ var doneEvent = []byte("data: [DONE]\n\n")
 var readerPool = sync.Pool{New: func() any { return sse.NewReader(nil, 0) }}
 
 // drainTimeout bounds how long the gateway waits for the end of an upstream
-// response after [DONE] in order to reuse the connection.
+// response (after [DONE], or after an error status) to reuse the connection.
 const drainTimeout = 100 * time.Millisecond
 
 // stream handles a 2xx streaming response.
@@ -69,7 +69,10 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 	// failures are recorded instantly makes a consecutive-failure breaker
 	// trip on a modestly flaky provider (found by the faults benchmark).
 	t.br.Done(a.tk, resilience.Success)
+	// The idle window covers only waits on the provider: time spent writing to
+	// a slow client must not count against it.
 	wd.kick()
+	wd.stop()
 	now := g.now()
 	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
 	t.s.answered(pd, now, now.Sub(pd.sent).Seconds())
@@ -109,12 +112,13 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 			}
 		}
 
+		wd.kick()
 		ev, err = rd.Next()
+		wd.stop()
 		if err != nil {
 			result, outcome = g.postCommitFailure(a, cw, err)
 			break
 		}
-		wd.kick()
 		if string(ev) == "[DONE]" {
 			if err := cw.raw(doneEvent); err != nil {
 				result, outcome = resilience.Ignore, writeOutcome(err)
@@ -123,10 +127,7 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 			// terminator, so the upstream connection returns to the pool
 			// instead of being closed. Bounded in size and time: an upstream
 			// that keeps the response open after [DONE] loses its connection.
-			cancel := a.cancel
-			stopDrain := time.AfterFunc(drainTimeout, func() { cancel(nil) })
-			_, _ = io.CopyN(io.Discard, a.resp.Body, 4<<10)
-			stopDrain.Stop()
+			drain(a.resp.Body, a.cancel)
 			break
 		}
 		evInfo = api.InspectChunk(ev)
@@ -160,6 +161,14 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 	}
 	st.status, st.outcome = http.StatusOK, outcome
 	return true, nil
+}
+
+// drain reads the small rest of an upstream response so that its connection
+// can be reused, giving up (and dropping the connection) after drainTimeout.
+func drain(body io.Reader, cancel context.CancelCauseFunc) {
+	stop := time.AfterFunc(drainTimeout, func() { cancel(nil) })
+	defer stop.Stop()
+	_, _ = io.CopyN(io.Discard, body, 4<<10)
 }
 
 func (g *Gateway) account(st *reqState, info api.ChunkInfo) {
@@ -256,9 +265,9 @@ func (c *clientWriter) errorEvent(typ, code, msg string) {
 }
 
 // watchdog enforces the first-token and idle timeouts for one streaming
-// attempt: a timer runs for the first-token window, and every event
-// restarts it for the idle window. When it fires, it cancels the attempt
-// with the timeout that ran out as the cause.
+// attempt: a timer runs for the first-token window, and after that for the
+// idle window while the gateway waits for the next event. When it fires, it
+// cancels the attempt with the timeout that ran out as the cause.
 type watchdog struct {
 	timer   *time.Timer
 	idle    time.Duration
@@ -277,7 +286,7 @@ func startWatchdog(first, idle time.Duration, cancel context.CancelCauseFunc) *w
 	return w
 }
 
-// kick records an event.
+// kick records an event and starts a new idle window.
 func (w *watchdog) kick() {
 	w.started.Store(true)
 	w.timer.Reset(w.idle)

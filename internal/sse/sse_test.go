@@ -132,3 +132,29 @@ func BenchmarkReaderNext(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(iters*events), "ns/event")
 }
+
+func TestEventBufferedNeedsData(t *testing.T) {
+	for rest, want := range map[string]bool{
+		"":                             false,
+		"data: b\n\n":                  true,
+		"data:b\r\n\r\n":               true,
+		"data\n\n":                     true,
+		": ping\n\ndata: b\n\n":        true,
+		"data: b\n":                    false,
+		"data: half":                   false,
+		"\n\n":                         false,
+		": ping\n\n":                   false,
+		"event: ping\n\n":              false,
+		"database: x\n\n":              false,
+		": ping\n\ndata: half":         false,
+		"retry: 5\n\n: ping\r\n\r\n\n": false,
+	} {
+		r := NewReader(strings.NewReader("data: a\n\n"+rest), 1<<20)
+		if _, err := r.Next(); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.EventBuffered(); got != want {
+			t.Errorf("after %q: EventBuffered = %v, want %v", rest, got, want)
+		}
+	}
+}

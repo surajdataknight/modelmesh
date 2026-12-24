@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 )
 
 // Error types used in error bodies (OpenAI-style "type" field).
@@ -179,7 +178,11 @@ func (r *ChatRequest) UpstreamBody(upstreamModel string) ([]byte, error) {
 	for k, v := range r.raw {
 		out[k] = v
 	}
-	out["model"] = json.RawMessage(strconv.Quote(upstreamModel))
+	model, err := json.Marshal(upstreamModel)
+	if err != nil {
+		return nil, err
+	}
+	out["model"] = model
 	if r.Stream {
 		opts := map[string]json.RawMessage{}
 		if so, ok := r.raw["stream_options"]; ok && string(so) != "null" {

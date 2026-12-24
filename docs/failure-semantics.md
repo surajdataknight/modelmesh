@@ -65,6 +65,7 @@ data: {"error":{"message":"upstream stream stalled","type":"timeout_error","para
 | Client stops reading (slow consumer) | The per-write deadline (`client_write`) expires, the stream ends, and upstream is cancelled. Memory stays bounded because nothing is buffered beyond one event; outcome `slow_client` | `TestSlowConsumerIsDisconnected` |
 | Request body arrives too slowly | `408 body_read_timeout`, then the connection is closed; the 408 arrives even when `body_read` is longer than `client_write` | `TestSlowRequestBodyGets408`, `TestSlowRequestBody408ClosesConnection`, `TestSlowRequestBody408OutlivesClientWrite` |
 | Body over `max_body_bytes` | `413 request_too_large` | `TestRequestValidation` |
+| Body that cannot be read (broken chunked framing) | `400 invalid_request`, then the connection is closed | `TestBrokenRequestBodyGets400` |
 | Invalid JSON, missing `model` or `messages`, bad `stream` | `400 invalid_request` with `param` | `TestRequestValidation` |
 | Unknown model alias | `404 model_not_found` | `TestRequestValidation` |
 | Missing or invalid API key | `401 missing_api_key` / `invalid_api_key` | `TestAuthenticationAndPerKeyRateLimit` |

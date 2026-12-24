@@ -120,7 +120,15 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 			g.fail(w, st, http.StatusRequestTimeout, api.TypeInvalidRequest, "body_read_timeout", outBadRequest,
 				"timed out reading request body")
 		default:
-			st.outcome = outClientClosed
+			// Broken framing, or a client that went away. Answer either way:
+			// returning without writing would send an empty 200.
+			outcome := outBadRequest
+			if r.Context().Err() != nil {
+				outcome = outClientClosed
+			}
+			w.Header().Set("Connection", "close")
+			g.fail(w, st, http.StatusBadRequest, api.TypeInvalidRequest, "invalid_request", outcome,
+				"could not read request body")
 		}
 		return
 	}
@@ -312,7 +320,9 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return g.attemptFailed(a, g.statusFailure(t, resp))
+		f := g.statusFailure(t, resp)
+		drain(resp.Body, a.cancel) // so a 429 or 5xx does not cost a new connection
+		return g.attemptFailed(a, f)
 	}
 	if st.req.Stream {
 		return g.stream(a)

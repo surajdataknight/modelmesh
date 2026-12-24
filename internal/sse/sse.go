@@ -57,14 +57,31 @@ func (r *Reader) Reset(src io.Reader, maxEvent int) {
 // EventBuffered reports whether a complete event is already buffered, so
 // the next call to Next will not block on the network. The gateway uses it
 // to coalesce flushes without ever holding back an event while it waits for
-// a partial one to finish arriving.
+// a partial one to finish arriving. Comments, blank lines and fields other
+// than data do not make an event: Next skips them and reads on.
 func (r *Reader) EventBuffered() bool {
 	n := r.br.Buffered()
 	if n == 0 {
 		return false
 	}
 	b, _ := r.br.Peek(n) // never blocks: n bytes are already buffered
-	return bytes.Contains(b, []byte("\n\n")) || bytes.Contains(b, []byte("\n\r\n"))
+	hasData := false
+	for {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			return false
+		}
+		line := bytes.TrimSuffix(b[:i], carriageReturn)
+		b = b[i+1:]
+		switch {
+		case len(line) == 0:
+			if hasData {
+				return true
+			}
+		case bytes.HasPrefix(line, dataField) && (len(line) == len(dataField) || line[len(dataField)] == ':'):
+			hasData = true
+		}
+	}
 }
 
 // Next returns the data payload of the next event. Multi-line data fields
@@ -157,6 +174,9 @@ func trimEOL(b []byte) []byte {
 }
 
 var (
+	dataField      = []byte("data")
+	carriageReturn = []byte("\r")
+
 	dataPrefix = []byte("data: ")
 	eventEnd   = []byte("\n\n")
 	newline    = []byte("\n")

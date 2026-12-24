@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Duration is a time.Duration that marshals to and from JSON strings such as
@@ -113,7 +114,7 @@ type Timeouts struct {
 	// FirstToken bounds the time from sending an upstream streaming request
 	// to receiving its first SSE event (headers included).
 	FirstToken Duration `json:"first_token"`
-	// Idle bounds the gap between two upstream SSE events.
+	// Idle bounds the wait for the next upstream SSE event.
 	Idle Duration `json:"idle"`
 	// Attempt bounds one non-streaming upstream attempt.
 	Attempt Duration `json:"attempt"`
@@ -394,7 +395,12 @@ func (c *Config) resolveSecrets(getenv func(string) string) error {
 			if err != nil {
 				errs = append(errs, fmt.Errorf("auth.keys_file: %w", err))
 			}
-			src = strings.ReplaceAll(string(b), "\n", ",")
+			// Some Windows editors start a file with a byte order mark.
+			lines := strings.Split(strings.TrimPrefix(string(b), "\ufeff"), "\n")
+			for i := range lines {
+				lines[i] = stripComment(lines[i])
+			}
+			src = strings.Join(lines, ",")
 		case c.Auth.KeysEnv != "":
 			src = getenv(c.Auth.KeysEnv)
 		}
@@ -416,6 +422,20 @@ func (c *Config) resolveSecrets(getenv func(string) string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// stripComment cuts a keys_file line at a '#' that starts a comment: at the
+// start of the line or after white space or a comma. It runs before the line is
+// split at commas, so no part of a comment can become a key.
+func stripComment(line string) string {
+	prev := ' '
+	for i, r := range line {
+		if r == '#' && (prev == ',' || unicode.IsSpace(prev)) {
+			return line[:i]
+		}
+		prev = r
+	}
+	return line
 }
 
 // ParseKeys parses "name:key" or "key" entries separated by commas.

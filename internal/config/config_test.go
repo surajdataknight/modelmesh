@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -207,5 +208,40 @@ func TestIsLoopback(t *testing.T) {
 		if got := IsLoopback(addr); got != want {
 			t.Errorf("IsLoopback(%q) = %v, want %v", addr, got, want)
 		}
+	}
+}
+
+func TestKeysFileCommentsNeverBecomeKeys(t *testing.T) {
+	const live = "web:live-key-00000001"
+	const dead = "# revoked: old:dead-key-00000001, ci:dead-key-00000002"
+	web := APIKey{Name: "web", Value: "live-key-00000001"}
+	for _, c := range []struct {
+		name, src string
+		want      []APIKey
+	}{
+		{"comment line", dead + "\n" + live + "\n", []APIKey{web}},
+		{"Windows line ends", dead + "\r\n" + live + "\r\n", []APIKey{web}},
+		{"indented comment", "\t " + dead + "\n" + live + "\n", []APIKey{web}},
+		{"comment after a key", live + " " + dead + "\n", []APIKey{web}},
+		{"comment after a comma", live + "," + dead + "\n", []APIKey{web}},
+		{"byte order mark, comment", "\ufeff" + dead + "\n" + live + "\n", []APIKey{web}},
+		{"byte order mark, key", "\ufeff" + live + "\n", []APIKey{web}},
+		{"non-breaking space", "\u00a0" + dead + "\n" + live + "\u00a0" + dead + "\n", []APIKey{web}},
+		{"# inside a key", "web:live#key-00000001\n", []APIKey{{Name: "web", Value: "live#key-00000001"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "keys")
+			if err := os.WriteFile(path, []byte(c.src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := Defaults()
+			cfg.Auth.KeysFile = path
+			if err := cfg.resolveSecrets(func(string) string { return "" }); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.Auth.Keys, c.want) {
+				t.Fatalf("keys = %+v, want %+v", cfg.Auth.Keys, c.want)
+			}
+		})
 	}
 }

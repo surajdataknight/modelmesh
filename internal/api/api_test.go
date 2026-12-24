@@ -204,3 +204,22 @@ func BenchmarkInspectChunk(b *testing.B) {
 		_ = InspectChunk(p)
 	}
 }
+
+func TestUpstreamBodyModelNameIsValidJSON(t *testing.T) {
+	req, rerr := ParseChatRequest([]byte(`{"model":"a","messages":[{"role":"user","content":"x"}]}`))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	for _, name := range []string{"plain", `quote"and\slash`, "bell\a", "ctrl\x01", "tag\U000E0001"} {
+		body, err := req.UpstreamBody(name)
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		var got struct {
+			Model string `json:"model"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil || got.Model != name {
+			t.Fatalf("%q: got %q, err %v", name, got.Model, err)
+		}
+	}
+}

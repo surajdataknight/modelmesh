@@ -23,8 +23,14 @@ type Server struct {
 //     and cuts off any stream that outlives it.
 //     The handler arms rolling per-write deadlines instead, which bound slow
 //     clients without bounding stream length;
-//   - ReadTimeout stays zero; the handler applies timeouts.body_read to the
-//     body itself so a slow upload gets a clear 408 JSON error;
+//   - ReadTimeout is timeouts.body_read, so a request whose handler never
+//     reads the body (401, 404, 429, 503) can't hold its connection while
+//     net/http drains it. The chat handler re-arms the deadline itself so a
+//     slow upload gets a clear 408 JSON error. net/http clears the deadline
+//     once a body has been read, so long streams are unaffected;
+//   - only HTTP/1.1 is served. Over HTTP/2 a write deadline resets the stream
+//     when it expires, even with no write pending, which would cut off every
+//     answer that waits on the provider longer than timeouts.client_write;
 //   - every request context derives from a base context that shutdown can
 //     cancel with a cause, which lets streams end with a clear error event.
 func NewServer(g *Gateway) *Server {
@@ -32,7 +38,11 @@ func NewServer(g *Gateway) *Server {
 	t := g.cfg.Timeouts
 	errLog := slog.NewLogLogger(g.log.Handler(), slog.LevelWarn)
 	s := &Server{g: g, baseCancel: cancel}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	s.public = &http.Server{
+		Protocols:         protocols,
+		ReadTimeout:       t.BodyRead.D(),
 		Addr:              g.cfg.Listen,
 		Handler:           g.Handler(),
 		ReadHeaderTimeout: t.ReadHeader.D(),

@@ -25,7 +25,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `tls.cert_file`, `tls.key_file` | — | Enable HTTPS on the public listener |
 | `auth.mode` | `"api_keys"` | `api_keys`, or `none`, which must be set explicitly and is logged as a warning |
 | `auth.keys_env` | `"MODELMESH_API_KEYS"` | Comma-separated keys, each optionally `name:key`. Names appear in logs. Keys must be at least 16 characters. |
-| `auth.keys_file` | — | One key (or `name:key`) per line; `#` starts a comment. Overrides `keys_env`. |
+| `auth.keys_file` | — | One key (or `name:key`) per line; `#` at the start of a line or after a space starts a comment. Overrides `keys_env`. |
 | `limits.max_body_bytes` | `1048576` | Request body limit (413 above it) |
 | `limits.max_response_bytes` | `8388608` | Limit for non-streaming upstream bodies |
 | `limits.max_event_bytes` | `1048576` | Limit for one upstream SSE event |
@@ -34,10 +34,10 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `limits.per_key_rps`, `limits.per_key_burst` | `0`, = rps | Token bucket per API key; 0 disables it |
 | `timeouts.request` | `"5m"` | Overall deadline, full stream included |
 | `timeouts.first_token` | `"30s"` | Streaming: from sending upstream to receiving the first event |
-| `timeouts.idle` | `"30s"` | Streaming: longest gap between upstream events |
+| `timeouts.idle` | `"30s"` | Streaming: longest wait for the next upstream event; time spent writing to the client is not counted |
 | `timeouts.attempt` | `"2m"` | Non-streaming: one upstream attempt |
 | `timeouts.client_write` | `"10s"` | One write to the client; ends streams to clients that stop reading |
-| `timeouts.body_read` | `"10s"` | Reading the request body (408 above it) |
+| `timeouts.body_read` | `"10s"` | Reading the request body (408 above it); also closes the connection of a request answered without reading its body |
 | `timeouts.read_header` | `"10s"` | Reading request headers |
 | `timeouts.idle_conn` | `"2m"` | Keep-alive idle timeout |
 | `timeouts.shutdown_grace` | `"30s"` | Drain time on SIGTERM |

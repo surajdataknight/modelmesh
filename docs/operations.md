@@ -122,8 +122,8 @@ curl 'http://127.0.0.1:9090/debug/pprof/goroutine?debug=1' | head    # goroutine
 - **Admin isolation.** Metrics, pprof, provider and request status, and the status page
   are on a separate listener
   bound to `127.0.0.1` by default; a warning is logged otherwise.
-- **TLS.** Optional native TLS (`tls.cert_file`, `tls.key_file`). Otherwise bind to
-  localhost or terminate TLS in front of the gateway.
+- **TLS.** Optional native TLS (`tls.cert_file`, `tls.key_file`), served over HTTP/1.1
+  only. Otherwise bind to localhost or terminate TLS in front of the gateway.
 
 ### Not included (future work)
 
