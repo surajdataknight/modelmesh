@@ -36,6 +36,11 @@ type Provider struct {
 // Transport choices:
 //   - one Transport per provider, so a slow or failing provider cannot
 //     exhaust connections that other providers need;
+//   - only HTTP/1.1 is spoken. Over HTTP/2 many requests share one connection,
+//     and net/http keeps using it when it dies without a word, so a healthy
+//     provider can stay out of reach until TCP gives up, after some 15 minutes;
+//   - TCP keep-alive closes a dead idle connection within 30 seconds. After a
+//     busy spell there can be hundreds, and requests would try them in turn;
 //   - MaxIdleConnsPerHost equals the provider's concurrency limit (the
 //     standard library default of 2 forces constant reconnects under load);
 //   - compression disabled, because transparent gzip buffers SSE and adds
@@ -46,13 +51,20 @@ type Provider struct {
 //     Transport.ResponseHeaderTimeout, so streaming and non-streaming
 //     requests can use different budgets.
 func New(cfg config.Provider) *Provider {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Protocols: protocols,
+		Proxy:     http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
-			Timeout:   5 * time.Second,
-			KeepAlive: 30 * time.Second,
+			Timeout: 5 * time.Second,
+			KeepAliveConfig: net.KeepAliveConfig{
+				Enable:   true,
+				Idle:     15 * time.Second,
+				Interval: 5 * time.Second,
+				Count:    3,
+			},
 		}).DialContext,
-		ForceAttemptHTTP2:      true,
 		MaxIdleConnsPerHost:    cfg.MaxConcurrent,
 		IdleConnTimeout:        90 * time.Second,
 		TLSHandshakeTimeout:    5 * time.Second,

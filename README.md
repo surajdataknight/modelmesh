@@ -217,7 +217,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 141 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
+- **Size:** 143 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real HTTP
   servers over loopback: `mockllm`, or a small handler where a test needs an answer the
@@ -227,11 +227,12 @@ flowchart LR
 - **Sensitive regression tests:** every regression test for a bug found during
   development was checked to *fail* against the buggy code.
 - **Coverage:** pre- and post-commit faults (stall, cut, malformed JSON, provider error
-  event, hang), 429 cooldown, breaker open, half-open and close, retry budget, routing goals
-  and a silent target tried last, client disconnect, slow consumer, slow upload, overload,
-  graceful shutdown and grace expiry, streams longer than every server timeout, connection
-  reuse, tool calls (plain, streamed and after a failover), goroutine leaks, and header
-  hygiene (provider keys are sent upstream and client keys never are).
+  event, hang), a provider connection that dies silently, 429 cooldown, breaker open,
+  half-open and close, retry budget, routing goals and a silent target tried last, client
+  disconnect, slow consumer, slow upload, overload, graceful shutdown and grace expiry,
+  streams longer than every server timeout, connection reuse, tool calls (plain, streamed
+  and after a failover), goroutine leaks, and header hygiene (provider keys are sent
+  upstream and client keys never are).
 
 ## What has been validated against what
 
@@ -254,7 +255,10 @@ Groq passed all of it in one run. NVIDIA passed over two runs, as it sometimes a
 (passed on to the client) or 503 (retried). Groq puts `usage` on its last answer chunk even
 when the client did not ask, and the gateway passes it on.
 
-Hosted APIs are optional, never needed for development, and may charge; both checks ran on
+The gateway has since moved to HTTP/1.1 only for providers. Groq passed all of it again
+that way on 2026-12-24; NVIDIA has not been checked again.
+
+Hosted APIs are optional, never needed for development, and may charge; the checks ran on
 free-tier keys. `configs/hosted-optional.json` sets up the Groq model with `mock-a` as the
 fallback.
 
@@ -264,7 +268,8 @@ fallback.
    provider interface.
 2. **Routing limits:** goals compare list prices only (no prompt-cache or batch prices),
    and only streams are watched for a silent target.
-3. **HTTP/2 to upstreams:** would remove two goroutines per open stream.
+3. **HTTP/2 to upstreams:** would remove two goroutines per open stream, but needs a check
+   that notices when the shared connection has died.
 4. **OpenTelemetry tracing:** this would be the first dependency, if justified.
 5. **Hot config reload, and key rotation without restart.**
 6. **Multi-instance deployments:** state is per instance, so a fleet of N replicas

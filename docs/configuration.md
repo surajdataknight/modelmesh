@@ -64,7 +64,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `providers[].name` | required | `[A-Za-z0-9][A-Za-z0-9._:/-]*`, unique |
 | `providers[].base_url` | required | Including the API prefix, e.g. `http://127.0.0.1:11434/v1`. No embedded credentials. |
 | `providers[].api_key_env` | — | Environment variable holding the provider key. Startup fails if it is set but empty. |
-| `providers[].max_concurrent` | `256` | In-flight attempts to this provider; also its idle-connection pool size |
+| `providers[].max_concurrent` | `256` | In-flight attempts to this provider, each on its own connection (HTTP/1.1); also its idle-connection pool size |
 | `providers[].price_per_1k_prompt`, `price_per_1k_completion` | — | USD per 1K tokens for every target of this provider that has no price of its own. Used for `modelmesh_estimated_cost_usd_total` and the `cheapest` goal. Write `0` for a free provider; a missing price is explained under [Routing goals](#routing-goals). A price per 1M tokens divided by 1000 gives the price per 1K ($2.50 per 1M = `0.0025`). |
 | `models[].name` | required | Public alias that clients send as `model` |
 | `models[].goal` | — | `fastest`, `cheapest`, or `best`: rank the targets for each request ([Routing goals](#routing-goals)). Without it the targets are tried in the order listed. |

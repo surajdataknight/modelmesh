@@ -2,7 +2,8 @@
 
 This is ModelMesh's behavioral contract. The last column names the tests that pin each
 row. They are in `internal/gateway/*_test.go`, except `TestInspectChunk` (`internal/api`),
-`TestReaderEventTooLarge` (`internal/sse`), and `TestBreakerBrokenStreams` and
+`TestReaderEventTooLarge` (`internal/sse`), `TestSilentConnectionDoesNotBlockProvider` and
+`TestKeepAliveFindsDeadConnections` (`internal/provider`), and `TestBreakerBrokenStreams` and
 `TestBreakerProbeStream` (`internal/resilience`).
 
 **Commit point**: the moment the gateway sends response headers and the first
@@ -22,6 +23,7 @@ it, failures arrive in-band and are never retried.
 | Every target is cooling down | `429 upstream_rate_limited` with `Retry-After` = smallest remaining cooldown | — | `TestAllProvidersRateLimitedReturns429WithRetryAfter` |
 | No answer before `first_token` (streams) | Attempt cancelled (the provider sees the disconnect); fail over | failure | `TestFirstTokenTimeoutFailsOver` |
 | No answer before `attempt` (non-streaming) | Attempt cancelled; fail over | failure | `TestTargetTimeoutsReplaceGlobalOnes/attempt` |
+| Connection to the provider dies silently (for example, a firewall drops it) | The request on it times out as in the two rows above, and that connection is not used again. Providers are called over HTTP/1.1, so each open request has its own connection and the others are not affected. Idle connections that died with it are closed within 30 seconds; until then, a request sent on one times out too | failure | `TestSilentConnectionDoesNotBlockProvider`, `TestKeepAliveFindsDeadConnections` |
 | Stream ends or is cut before its first event | Fail over | failure | `TestPreCommitStreamFaultsFailOver` |
 | Stream answered with a 2xx that is not `text/event-stream` | Fail over; `502 upstream_malformed_response` if nothing else works | failure | `TestStreamAnsweredWithoutEventStreamFailsOver` |
 | First event is not a valid, non-empty JSON object (invalid JSON, `null`, `{}`), is `[DONE]`, or is an error | Fail over | failure | `TestPreCommitStreamFaultsFailOver`, `TestInspectChunk` |
@@ -40,6 +42,10 @@ it, failures arrive in-band and are never retried.
 The last failure decides the error, even when an earlier target answered 429. With one
 target down and another rate limited, the client can get `502 upstream_unreachable`
 with no `Retry-After`, although the other target only asked it to wait.
+
+While a provider stays silent, a client that disconnects before `first_token` or `attempt`
+runs out gets no failover, and the breaker does not count that attempt. Keep both shorter
+than your clients' own timeout.
 
 ## Upstream failures after the commit point (streams)
 
