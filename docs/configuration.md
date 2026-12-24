@@ -14,6 +14,16 @@ Secrets never go in the file:
 
 Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 
+## Example files
+
+| File | Use |
+|---|---|
+| `configs/local.json` | Two local `mockllm` instances with failover: the default development setup |
+| `configs/compose.json` | Used by `docker-compose.yml`; the image's default config |
+| `configs/bench.json` | Benchmark settings used by `scripts/bench.sh` |
+| `configs/ollama.json` | A local Ollama model with a mock fallback (needs Ollama installed) |
+| `configs/hosted-optional.json` | **Optional, and hosted APIs may charge**: Groq's `openai/gpt-oss-20b` (key in `GROQ_API_KEY`) with a mock fallback. Never needed for development or tests. |
+
 ## Reference
 
 | Field | Default | Meaning |
@@ -21,7 +31,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `listen` | `":8080"` | Public listener |
 | `admin_listen` | `"127.0.0.1:9090"` | Metrics, pprof, provider and request status, the status page. `""` disables it. A warning is logged if it is not loopback. |
 | `log_level` | `"info"` | `debug`, `info`, `warn`, or `error`. At `info`, one JSON access-log line per request (no prompts or responses). |
-| `hide_upstream` | `false` | `true` keeps clients from learning which provider and upstream model answered: no `X-ModelMesh-Provider` and `X-ModelMesh-Upstream-Model` headers, the answer's `model` set to the alias the client sent, and a provider's 4xx body or in-stream error event replaced by the gateway's own error (same status). Other fields a provider puts in its answers, such as `id` and `system_fingerprint`, still pass. Logs and metrics still name the provider. Each answer and stream event is decoded and re-encoded (keys sorted): about 6 µs per event, measured, against about 0.6 µs to inspect it. |
+| `hide_upstream` | `false` | `true` keeps clients from learning which provider and upstream model answered ([Hiding the upstream](#hiding-the-upstream)) |
 | `tls.cert_file`, `tls.key_file` | — | Enable HTTPS on the public listener |
 | `auth.mode` | `"api_keys"` | `api_keys`, or `none`, which must be set explicitly and is logged as a warning |
 | `auth.keys_env` | `"MODELMESH_API_KEYS"` | Comma-separated keys, each optionally `name:key`. Names appear in logs. Keys must be at least 16 characters. |
@@ -33,7 +43,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `limits.admission_wait` | `"0s"` | Time to wait for a slot before shedding. 0 sheds immediately. |
 | `limits.per_key_rps`, `limits.per_key_burst` | `0`, = rps | Token bucket per API key; 0 disables it |
 | `timeouts.request` | `"5m"` | Overall deadline, full stream included |
-| `timeouts.first_token` | `"30s"` | Streaming: from sending upstream to receiving the first event |
+| `timeouts.first_token` | `"30s"` | Streaming: from sending upstream to receiving the first event. Keep it above a local model's slowest load ([why](operations.md#with-a-real-local-model-optional)). |
 | `timeouts.idle` | `"30s"` | Streaming: longest wait for the next upstream event; time spent writing to the client is not counted |
 | `timeouts.attempt` | `"2m"` | Non-streaming: one upstream attempt |
 | `timeouts.client_write` | `"10s"` | One write to the client; ends streams to clients that stop reading |
@@ -48,7 +58,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `retry.budget_min_per_second` | `5` | Retry-budget floor for low traffic |
 | `retry.default_cooldown` | `"1s"` | Cooldown after a 429 without `Retry-After` (each model on each provider has its own) |
 | `retry.max_cooldown` | `"1m"` | Cap on any `Retry-After` |
-| `breaker.failure_threshold` | `5` | Consecutive failures that open a breaker (each model on each provider has its own). Streams that break after their first event are counted on their own: this many that started one after another open it too ([details](failure-semantics.md#upstream-failures-after-the-commit-point-streams)) |
+| `breaker.failure_threshold` | `5` | Consecutive failures that open a breaker (each model on each provider has its own). Streams that break after their first event are counted separately and open it too ([details](failure-semantics.md#upstream-failures-after-the-commit-point-streams)) |
 | `breaker.open_duration` | `"10s"` | Time before a half-open probe |
 | `breaker.half_open_probes` | `1` | Concurrent probes while half-open |
 | `providers[].name` | required | `[A-Za-z0-9][A-Za-z0-9._:/-]*`, unique |
@@ -62,7 +72,21 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `models[].targets[]` | required | `{ "provider": …, "model": … }`. Without a goal the first is preferred and the rest are failover. |
 | `models[].targets[].price_per_1k_prompt`, `price_per_1k_completion` | the provider's | This target's own price, for a provider that serves models at different prices |
 | `models[].targets[].quality` | — | A whole number, higher is better, that ranks targets for `best`. Set it on every target of a model or on none. |
-| `models[].targets[].timeouts` | the global ones | `{ "first_token": …, "idle": …, "attempt": … }`: this target's own timeouts, for a model slower than the others, such as a reasoning model that thinks before its first token. A field left out keeps the global value. `timeouts.request` still bounds the whole request. |
+| `models[].targets[].timeouts` | the global ones | `{ "first_token": …, "idle": …, "attempt": … }` for this target, e.g. a reasoning model that thinks before its first token. A field left out keeps the global value; `timeouts.request` still bounds the whole request. |
+
+## Hiding the upstream
+
+With `hide_upstream: true`:
+
+- the `X-ModelMesh-Provider` and `X-ModelMesh-Upstream-Model` headers are not sent;
+- the answer's `model` is the alias the client sent;
+- a provider's 4xx body or in-stream error event is replaced by the gateway's own error
+  (same status).
+
+Other fields a provider puts in its answers, such as `id` and `system_fingerprint`, still
+pass. Logs and metrics still name the provider. The cost: each answer and stream event is
+decoded and re-encoded (keys sorted), about 6 µs per event, measured, against about 0.6 µs
+to inspect it.
 
 ## Routing goals
 
@@ -78,15 +102,17 @@ passed over as before.
 | `best` | `quality`, highest first | Expected wait |
 
 - **Expected wait** is learned per target (provider and model) from its own answers:
-  streams by the time to the first event, non-streaming requests by the time per output
-  token. A reading's weight halves every 10 s, so recent answers count most, and a timeout
-  counts as the time waited. A target that has had no answers for a while looks faster
-  (its number halves every 20 s), so it is tried again. Requests already in flight to a
-  target raise its expected wait by an amount learned from its own answers, and so does a
-  request to it that is overdue. A reading includes the time the target takes to read the
-  prompt, so a target that has just answered long prompts looks slower than it is for short
-  ones until those readings fade: on a test machine, a 1B model sent its first token after
-  0.02 s for a 79-token prompt and after 2.45 s for one of about 20,000 tokens.
+  - Streams are timed to the first event, non-streaming requests per output token.
+  - Recent answers count most (a reading's weight halves every 10 s), and a timeout counts
+    as the time waited.
+  - Requests already in flight to a target, and one that is overdue, raise its expected
+    wait by an amount learned from its own answers.
+  - A target with no answers for a while looks faster (its number halves every 20 s), so
+    it is tried again.
+  - A reading includes the time to read the prompt, so a target that has just answered long
+    prompts looks slower than it is for short ones until those readings fade. On a test
+    machine, a 1B model sent its first token after 0.02 s for a 79-token prompt and after
+    2.45 s for one of about 20,000 tokens.
 - **Price of a request** = the prompt's tokens × the prompt price + the model's average
   answer length × the completion price. The prompt's tokens are estimated from its text,
   as described under [Token accounting](failure-semantics.md#token-accounting). The average answer length is learned from the model's
@@ -125,30 +151,3 @@ At startup, and with `-check`, ModelMesh warns about settings that are valid but
 probably mistakes: under `cheapest`, a target with an unknown price next to priced ones,
 a model where no target has a known price, or two models of one provider that share only
 the provider's price; under `best`, a model where no target has a `quality`.
-
-**Local models and `timeouts.first_token`:** a local server that loads a model on first
-use (such as Ollama) sends nothing until the model is in memory, and giving up during the
-load stops the load. Keep `first_token` above the slowest model load: a 9B model loaded
-from disk took 30 s on a test machine, and `configs/ollama.json` uses 120 s. If only some
-models are that slow, set `first_token` on their targets instead
-(`models[].targets[].timeouts`) and keep the global one short.
-
-## Example files
-
-| File | Use |
-|---|---|
-| `configs/local.json` | Two local `mockllm` instances with failover: the default development setup |
-| `configs/bench.json` | Benchmark settings used by `scripts/bench.sh` |
-| `configs/ollama.json` | A local Ollama model with a mock fallback (needs Ollama installed) |
-| `configs/hosted-optional.json` | **Optional, and hosted APIs may charge**: Groq's `openai/gpt-oss-20b` (key in `GROQ_API_KEY`) with a mock fallback. Never needed for development or tests. |
-
-## Deployment notes
-
-- Behind a load balancer, use `/readyz` for readiness and `/healthz` for liveness. Keep
-  `timeouts.shutdown_delay` longer than the load balancer takes to act on a failed
-  readiness check (its check interval times the failures it waits for).
-- Under a container memory limit, consider setting `GOMEMLIMIT` a little below the limit.
-  At thousands of open streams, memory is mostly goroutine stacks and garbage-collector
-  headroom (see `docs/benchmarks.md`).
-- `GOMAXPROCS` follows cgroup CPU limits automatically from Go 1.25 onwards. On 1.24, set
-  it explicitly in CPU-limited containers.

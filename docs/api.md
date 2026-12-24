@@ -24,11 +24,24 @@ Admin listener (`admin_listen`, loopback by default):
 
 | Path | Purpose |
 |---|---|
-| `GET /` | Status page: the two endpoints below, drawn as tables and refreshed every second |
-| `GET /metrics` | Prometheus metrics |
-| `GET /admin/providers` | Per provider: breaker state of each model (`breakers`), seconds left in each model's 429 cooldown (`cooldown_seconds`), in-flight requests; retry-budget balance |
-| `GET /admin/requests` | Per configured model since start: requests, successes, retries, failovers (`models`, from the same counters as `/metrics`); per configured provider since start: answers given (`answers`); the last 50 finished requests, newest first (`requests`: model, outcome, status, provider, attempts, retries, failovers, time to first byte, duration, tokens, cost, error code; never prompt or answer text) |
+| `GET /` | [Status page](operations.md#status-page): the two `/admin` endpoints below, drawn as tables and refreshed every second |
+| `GET /metrics` | [Prometheus metrics](operations.md#metrics) |
+| `GET /admin/providers` | Provider state now |
+| `GET /admin/requests` | Counts since start, and the last 50 requests |
 | `/debug/pprof/*` | Go profiling |
+
+`/admin/providers` gives, for each provider, the breaker state of each model (`breakers`),
+the seconds left in each model's 429 cooldown (`cooldown_seconds`) and the in-flight
+requests; and the retry-budget balance.
+
+`/admin/requests` gives, since start:
+
+- `models`: requests, successes, retries and failovers per configured model (the same
+  counters as `/metrics`);
+- `answers`: answers given, per configured provider;
+- `requests`: the last 50 finished requests, newest first, with model, outcome, status,
+  provider, attempts, retries, failovers, time to first byte, duration, tokens, cost and
+  error code. Never prompt or answer text.
 
 ## What the gateway guarantees, and what it passes through
 
@@ -65,7 +78,8 @@ field works depends on the upstream. The gateway doesn't claim universal compati
 
 ## Errors
 
-Errors before the commit point use the OpenAI error envelope:
+Errors before the [commit point](failure-semantics.md) (before any of the answer has been
+sent) use the OpenAI error envelope:
 
 ```json
 {"error": {"message": "…", "type": "upstream_error", "param": null, "code": "upstream_error"}}

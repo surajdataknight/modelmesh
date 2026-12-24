@@ -4,20 +4,13 @@ ModelMesh, LiteLLM and Bifrost measured on the same machine, against the same mo
 providers, under the same load, each gateway with one CPU. All numbers below were
 **measured** on 2026-12-05. The raw results (one JSON line per run) and the summary of
 every test are in
-[`benchmark-results/2026-12-05-compare/`](benchmark-results/2026-12-05-compare/). To
-rerun the comparison, or rebuild the summary from the raw results:
+[`benchmark-results/2026-12-05-compare/`](benchmark-results/2026-12-05-compare/).
 
-```sh
-scripts/compare.sh                # everything, 5 rounds (~5.5 hours)
-scripts/compare.sh quick          # 1 round of short runs (~25 minutes), to check the setup
-scripts/compare.sh summary docs/benchmark-results/2026-12-05-compare
-```
-
-These are measurements of one machine, not universal performance claims. Each gateway
+This is one machine, not a universal performance claim. Each gateway
 uses the logging and runtime settings its documentation gives for production, and all
-three get the same timeouts and retries where they have the setting. What they still
-differ in is listed under [Gateway settings](#gateway-settings). Read it and the
-[limitations](#limitations) before quoting any number.
+three get the same timeouts and retries where they have the setting. Before quoting a
+number, read [Gateway settings](#gateway-settings), which lists what still differs, and the
+[limitations](#limitations).
 
 ## Summary
 
@@ -26,7 +19,7 @@ load sent straight to the mock.
 
 | Test | ModelMesh | LiteLLM | Bifrost |
 |---|---|---|---|
-| Idle: CPU / memory | < 0.01% / 10 MB | 0.13% / 1,061 MB | 0.10% / 219 MB |
+| Idle for 60 s, after a 10 s warm-up: CPU / peak memory | < 0.01% / 10 MB | 0.13% / 1,061 MB | 0.10% / 219 MB |
 | Overhead, 10/s: TTFT added, CPU per request | +0.34 ms, 0.58 ms | +25 ms, 37.2 ms | +1.8 ms, 2.66 ms |
 | Overhead, 200/s: TTFT added, CPU per request | +0.14 ms, 0.39 ms | not run | +1.3 ms, 2.10 ms |
 | Capacity run on one CPU, instant mock: rate, CPU used | 2,145/s, 72% | 23/s, 80% | 408/s, 81% |
@@ -58,6 +51,16 @@ realistic streams 60/s; faults 150/s). LiteLLM has no heavy level: at about 37 m
 per request it would need about 7 CPUs for 200/s. Its own limit is measured under
 [capacity](#3-capacity-on-one-cpu) instead.
 
+## Rerun it
+
+To rerun the comparison, or rebuild the summary from the raw results:
+
+```sh
+scripts/compare.sh                # everything, 5 rounds (~5.5 hours)
+scripts/compare.sh quick          # 1 round of short runs (~25 minutes), to check the setup
+scripts/compare.sh summary docs/benchmark-results/2026-12-05-compare
+```
+
 ## Gateway settings
 
 The config files are in [`configs/compare/`](../configs/compare/).
@@ -72,8 +75,8 @@ The config files are in [`configs/compare/`](../configs/compare/).
 | First-token limit | 2 s | 2 s | 2 s on the first provider (routing rule); see below for the last |
 | Limit on gaps between events | 5 s | 2 s (the same setting) | 5 s |
 | Whole-request limit | 2 min | no such setting for streams | no such setting for streams |
-| Retries | one try per provider, then the fallback | the same (`num_retries: 0`) | the same (`max_retries: 0`) |
-| Dead-provider handling | breaker: 5 failures, open 5 s | cooldown, defaults | none in the open-source build |
+| Retries | one try per provider, then the fallback | the same (`num_retries: 0`; its default is 2 retries) | the same (`max_retries: 0`) |
+| Dead-provider handling | breaker: 5 failures, open 5 s | cooldown, defaults (never triggers here: [why](#5-dead-provider)) | none in the open-source build (its circuit breaker is an Enterprise feature) |
 | Overload limit | `max_concurrent_requests` | `max_in_flight_requests_per_worker`, no queue | no limit on open streams; `drop_excess_requests: true` |
 | Stream size vs direct | the same | 13% smaller | about 3x (`extra_fields` in every chunk, the default) |
 
@@ -86,16 +89,9 @@ The config files are in [`configs/compare/`](../configs/compare/).
   LiteLLM's `timeout` did not cut a 150 s stream in a separate check, and Bifrost's
   `default_request_timeout_in_seconds` covers only the wait for the response headers. No
   test here comes near 2 minutes.
-- **Retries.** LiteLLM retries a provider twice by default; that is turned off here so all
-  three try each provider once.
-- **Dead provider.** Bifrost's circuit breaker is an Enterprise feature; the open-source
-  build has none. LiteLLM's cooldown is on, but see
-  [the dead-provider test](#5-dead-provider) for why it never triggers here.
 - **Overload.** Bifrost limits workers per provider, but a worker hands an open stream
   back and takes the next request, so open streams are not limited.
   `drop_excess_requests` only rejects what overflows its queue.
-- **Logging.** ModelMesh and Bifrost write one line per request at their production
-  level, LiteLLM none.
 - **Key check.** Bifrost checks virtual keys only with its config store on. In a separate
   short check that cost it about 16% more CPU per request and 33 MB.
 - **Stream size.** Bifrost adds `extra_fields` to every chunk by default. Its
@@ -239,31 +235,20 @@ measured while the open streams are steady.
 - Bifrost admits every stream. At the small level that costs it memory but nothing else;
   at the big level it runs out of its CPU, and first tokens take seconds.
 
-## 7. Idle
-
-60 s with no traffic, after a 10 s warm-up.
-
-| | CPU | Peak memory |
-|---|---|---|
-| ModelMesh | < 0.01% | 10 MB |
-| LiteLLM | 0.13% | 1,061 MB |
-| Bifrost | 0.10% | 219 MB |
-
 ## Limitations
 
 - **One machine.** Docker Desktop's 6 CPUs are threads of a 6-core CPU, so two of them may
   share a core. Interrupt work is counted against whichever process was running.
 - **One CPU per gateway.** Nothing here says how each gateway spreads over many CPUs.
-- **Run to run.** Rounds of the same test mostly fall within 10% of each other in CPU per
-  request, a few further (each test's range is in `summary.md`); the same setup measured
-  hours apart has differed by about 11%. Only numbers from this
-  one session are compared, and they will not match [benchmarks.md](benchmarks.md) (other
-  machine, other Go version).
-- **Another program on the host.** From partway through the fourth round, another
-  program ran on the Windows host, outside Docker. 12 of the 46 runs after it started differ by more than
-  10% from the earlier rounds of the same test, against 15 of 119 among the earlier runs,
-  in both directions. Medians of the first three rounds and of all five differ by at most
-  12%. All capacity runs came after it started.
+- **Run to run.** CPU per request mostly stays within 10% between rounds of the same test,
+  sometimes more (each test's range is in `summary.md`); the same setup measured hours apart
+  has differed by about 11%. So only numbers from this one session are compared, and they
+  will not match [benchmarks.md](benchmarks.md) (other machine, other Go version).
+- **Another program on the host.** Partway through the fourth round, another program started
+  on the Windows host, outside Docker. Of the 46 runs after that, 12 differ by more than 10%
+  from the earlier rounds of the same test, in both directions; of the 119 earlier runs, 15
+  do. Medians of the first three rounds and of all five differ by at most 12%. All capacity
+  runs came after it started.
 - **The rig was never the limit.** The busiest of the mock and load-generator CPUs was at
   most 41% busy, and a low-priority spinner on the gateway's CPU found no other work there before
   and after the runs.

@@ -10,8 +10,8 @@ scripts/bench.sh                  # end to end, all scenarios (~9 minutes)
 make bench-micro                  # in-process Go benchmarks
 ```
 
-These are measurements of one small machine, not universal performance claims. Read the
-limitations section before quoting any number.
+They describe one small machine. Read the [limitations](#limitations) before quoting any
+number.
 
 ## Environment and method
 
@@ -58,10 +58,9 @@ With realistic token pacing, events arrive one at a time and can't be batched. E
 costs an upstream read, a client write, and a flush: roughly 15–20 µs of gateway CPU per
 event, a few times the per-event cost in scenario 1.
 
-A **1,000/s** run (≈ 2,350 open streams, ≈ 117,000 upstream events per second) was
-attempted and **is not reported**. The single core shared by the load generator and the
-mock saturated, and even the *direct* baseline degraded to a TTFT p99 above 13 s. That
-run measured the test rig, not the gateway, and it was excluded for that reason.
+A **1,000/s** run (≈ 2,350 open streams, ≈ 117,000 upstream events per second) is **not
+reported**: the single core shared by the load generator and the mock saturated, and even
+the *direct* TTFT p99 passed 13 s. It measured the test rig, not the gateway.
 
 ## 3. Many open streams
 
@@ -183,13 +182,13 @@ forwarding truncated JSON to clients is worse.
 Each of these was found by a benchmark or a test written for the failure matrix, then
 fixed and pinned by a regression test.
 
-1. **Breaker success was recorded at stream end.** Failures were recorded instantly and
-   successes about 300 ms later. In the faults scenario that produced runs of "5
-   consecutive failures" from a provider failing only 20% of the time. mock-a was skipped
-   for 98.6% of requests, and its mid-stream faults were hidden by accident. Success is
-   now recorded at the commit point, which cut the openings in the same run from four to
-   one. Later breaks have since been counted on their own, and in a rerun on 2026-12-24
-   the breaker stayed closed. (`TestBreakerCountsStreamSuccessAtCommit`)
+1. **Breaker success was recorded at stream end.** Failures counted at once, successes about
+   300 ms later, so a provider failing only 20% of the time showed runs of "5 consecutive
+   failures". In the faults scenario mock-a was skipped for 98.6% of requests, which hid its
+   mid-stream faults by accident. Success is now recorded at the commit point, which cut the
+   breaker openings in the same run from four to one. Broken streams have since been counted
+   separately, and in a rerun on 2026-12-24 the breaker stayed closed.
+   (`TestBreakerCountsStreamSuccessAtCommit`)
 2. **The retry budget also charged failovers.** In the black-hole scenario this produced
    **33.9%** success even though mock-b was healthy. Failover to an untried target is
    now free, and only repeat attempts spend budget. Success is now 100%.
@@ -213,9 +212,8 @@ fixed and pinned by a regression test.
   variance was not quantified. Only the microbenchmarks were repeated (3×).
 - **Network:** loopback only. Real deployments add network latency on both hops, which
   makes the gateway's share of total latency even smaller.
-- **No other gateways here.** Vendor-published figures use different hardware and
-  methods, so they are not comparable with these. LiteLLM and Bifrost were measured
-  beside ModelMesh on another machine, with another method: see
-  [comparison.md](comparison.md).
+- **No other gateways here.** For LiteLLM and Bifrost, measured beside ModelMesh on another
+  machine with another method, see [comparison.md](comparison.md). Vendor-published figures
+  use other hardware and methods, so they are not comparable with these.
 - **Go version:** Go 1.24.7. Go 1.27's faster JSON decoding and allocation changes may
   shift these numbers somewhat.

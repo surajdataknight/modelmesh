@@ -2,15 +2,8 @@
 
 ## Running locally
 
-```sh
-make build
-make run-mocks                                   # terminal 1: mocks on :9001 and :9002
-MODELMESH_API_KEYS=dev:sk-dev-local-key \
-  bin/modelmesh -config configs/local.json       # terminal 2
-curl -N localhost:8080/v1/chat/completions \
-  -H 'Authorization: Bearer sk-dev-local-key' \
-  -d '{"model":"fast","messages":[{"role":"user","content":"hi"}],"stream":true}'
-```
+Build, start the two mocks and the gateway, and send a request as in the README's
+[Quick start](../README.md#quick-start). `make run-mocks` runs both mocks in one terminal.
 
 Change mock behavior live, for example to make mock-a fail 30% of the time:
 
@@ -25,6 +18,8 @@ healthy, fail (an HTTP error for every request), slow (first token after 3 s) an
 of `/_mock/stats`. `PUT /_mock/fault` with `{"fault":"hang"}` (or `none`, `fail`, `slow`)
 does the same from a script.
 
+## Status page
+
 Watch it live on the status page at http://127.0.0.1:9090/ (admin listener): each
 model's circuit breaker and 429 cooldown, in-flight calls per provider, the retry budget,
 request and failover counts per model, a chart of the last minute (answers per second
@@ -36,13 +31,25 @@ by provider, failed requests per second), and the last 50 requests. It reads
 [Ollama](https://ollama.com) serves an OpenAI-compatible API on `:11434/v1`.
 
 1. Install it and pull a small model (`ollama pull llama3.2:1b`).
-2. Run `bin/modelmesh -config configs/ollama.json`. The `local` alias tries Ollama first
-   and falls back to mock-a.
+2. Run `make build`, then `make run-mocks` in one terminal (the fallback) and, in another:
 
-Use a local model: Ollama's cloud models need a sign-in. A small model on CPU is slow,
-which suits a realism check. It is not a
-benchmark target; benchmarks use the mock so that results measure the gateway, not the
-model.
+   ```sh
+   MODELMESH_API_KEYS=dev:sk-dev-local-key bin/modelmesh -config configs/ollama.json
+   ```
+
+3. Send the [Quick start](../README.md#quick-start) request with `"model":"local"`. It goes
+   to Ollama first and falls back to mock-a.
+
+Use a local model: Ollama's cloud models need a sign-in. A small model on CPU is slow, which
+is fine for a realism check but not for benchmarks: those use the mock, so that they measure
+the gateway and not the model.
+
+**Local models and `timeouts.first_token`:** a local server that loads a model on first
+use (such as Ollama) sends nothing until the model is in memory, and giving up during the
+load stops the load. Keep `first_token` above the slowest model load: a 9B model loaded
+from disk took 30 s on a test machine, and `configs/ollama.json` uses 120 s. If only some
+models are that slow, set `first_token` on their targets instead
+(`models[].targets[].timeouts`) and keep the global one short.
 
 ## Metrics
 
@@ -142,11 +149,15 @@ Then the listener closes, and in-flight requests have `timeouts.shutdown_grace` 
 finish. Streams still open after that receive a `gateway_shutdown` error event. A second
 SIGTERM exits immediately.
 
-In a container, the runtime must wait longer than that before it kills the process:
-`shutdown_delay` plus `shutdown_grace`, plus up to 3 seconds to send the final events and
-close the admin listener. Docker's default wait is shorter, so long streams would be cut.
-`docker-compose.yml` sets `stop_grace_period: 40s`; with `docker run`, pass
-`--stop-timeout 40` (more if you raise `shutdown_delay` or `shutdown_grace`).
+Behind a load balancer, use `/readyz` for readiness and `/healthz` for liveness. Keep
+`timeouts.shutdown_delay` longer than the load balancer takes to act on a failed readiness
+check (its check interval times the failures it waits for).
+
+In a container, set the runtime's stop timeout to at least `shutdown_delay` plus
+`shutdown_grace` plus 3 seconds (to send the final events and close the admin listener), or
+long streams are cut; Docker's default is shorter. `docker-compose.yml` sets
+`stop_grace_period: 40s`; with `docker run`, pass `--stop-timeout 40` (more if you raise
+either setting).
 
 ## Container image
 
@@ -175,3 +186,9 @@ else 1. If the config listens on another port or uses TLS, set the check in Comp
 `["CMD", "/usr/local/bin/modelmesh", "-probe", "<url>"]`, for example the admin
 listener's `/healthz`, which is always plain HTTP. `docker run --health-cmd` needs a shell,
 so it does not work with this image.
+
+Under a container memory limit, consider setting `GOMEMLIMIT` a little below the limit. At
+thousands of open streams, memory is mostly goroutine stacks and garbage-collector headroom
+(see [benchmarks.md](benchmarks.md#3-many-open-streams)). `GOMAXPROCS` follows cgroup CPU
+limits automatically from Go 1.25 onwards; on 1.24, set it explicitly in CPU-limited
+containers.

@@ -35,9 +35,9 @@ and each row maps to a test.
 
 ## Measured highlights
 
-These two were measured on ModelMesh alone, on a 2-vCPU VM with Go 1.24.7, on 2026-11-18.
-Speed, failover, and overload numbers are in the comparison below. Method, raw data,
-limitations, and the earlier speed runs are in [docs/benchmarks.md](docs/benchmarks.md).
+Measured on ModelMesh alone on 2026-11-18 (2-vCPU VM, Go 1.24.7); speed, failover and
+overload are compared below. Method, raw data, limitations and that day's speed runs are in
+[docs/benchmarks.md](docs/benchmarks.md).
 
 | What | Result |
 |---|---|
@@ -62,19 +62,19 @@ providers, the same load, and one CPU for each gateway. Medians of 5 rounds:
 | Capacity run on one CPU, realistic streams: streams/s (CPU used) | 458/s (76%) | 14/s (78%) | 124/s (79%) |
 | Memory when idle | 10 MB | 1,061 MB | 219 MB |
 | Provider failing 20% before streaming and 4% mid-stream, 10 streams/s: client success (direct: 73.3%) | 96.5% | 96.3% | 96.3% |
-| Dead primary provider (never answers), 10 streams/s: median TTFT | 52 ms | 2,087 ms | 2,053 ms |
+| Dead primary provider (never answers), 10 streams/s: median wait for the first token | 52 ms | 2,087 ms | 2,053 ms |
 | 4× more streams offered than a limit of 60 | 25% served, the rest get an immediate 503 | 25% served, the rest get an immediate 503 | all served: no limit on open streams |
 
-In the realistic streams (the mock waits 200 to 300 ms before the first token, then sends
-100 tokens at 50 per second), LiteLLM added 21 ms to a first-token wait of about 250 ms;
-ModelMesh and Bifrost added less than the mock's own jitter.
+With realistic streams at 10 streams/s (the mock waits 200 to 300 ms before the first
+token, then sends 100 tokens at 50 per second), LiteLLM added 21 ms to a first-token wait
+of about 250 ms; ModelMesh and Bifrost added less than the mock's own jitter.
 
-The gateways still differ in places: Bifrost's circuit breaker is an Enterprise feature,
-and LiteLLM's cooldown does not trigger at this load with its defaults. Those differences,
-the method, the limitations, and every other test are in
-[docs/comparison.md](docs/comparison.md); the raw results are beside it, and
-`scripts/compare.sh` reruns the comparison. Its ModelMesh numbers differ from those in
-[docs/benchmarks.md](docs/benchmarks.md): another machine, Go version, and method.
+In the dead-provider row only ModelMesh skips the dead provider: Bifrost's circuit breaker
+is an Enterprise feature, and LiteLLM's cooldown does not trigger at this load with its
+defaults. [docs/comparison.md](docs/comparison.md) has the method, the limitations and every
+test, with the raw results beside it; `scripts/compare.sh` reruns it. Its ModelMesh numbers
+differ from those in [docs/benchmarks.md](docs/benchmarks.md): another machine, Go version
+and method.
 
 ## Quick start
 
@@ -87,8 +87,9 @@ make test        # unit + integration tests (use `make race` for the race detect
 make demo        # scripted tour: failover, breaker, in-band errors, cancellation, shutdown
 ```
 
-Without `make`, run the tests with `go test ./...`. On Windows, run the demo in WSL: its
-last step sends SIGTERM, which Windows does not deliver to programs.
+Without `make`, use `go test ./...`, `scripts/demo.sh` (it builds first) and, in place of
+`make build`, `go build -o bin/ ./cmd/...`. On Windows, run the demo in WSL: its last step
+sends SIGTERM, which Windows does not deliver to programs.
 
 To run it by hand:
 
@@ -99,6 +100,8 @@ bin/mockllm -listen 127.0.0.1:9002 -ttft 150ms -tps 40 &
 MODELMESH_API_KEYS=dev:sk-dev-local-key bin/modelmesh -config configs/local.json
 ```
 
+Then, in a second terminal:
+
 ```sh
 curl -N localhost:8080/v1/chat/completions \
   -H 'Authorization: Bearer sk-dev-local-key' \
@@ -106,6 +109,9 @@ curl -N localhost:8080/v1/chat/completions \
 
 curl -X PUT localhost:9001/_mock/profile -d '{"error_rate":1}'   # break provider A; requests keep working
 ```
+
+Run the first `curl` again: the answer now comes from mock-b. To stop, press Ctrl-C in the
+first terminal, then `kill %1 %2` there to stop the two mocks.
 
 Open http://localhost:9090/ to watch it: the status page shows each breaker, the failover
 counts, a chart of the last minute and the last 50 requests, refreshed every second.
@@ -220,20 +226,12 @@ flowchart LR
   injected clock, so their tests never sleep.
 - **Sensitive regression tests:** every regression test for a bug found during
   development was checked to *fail* against the buggy code.
-- **Coverage:**
-  - pre- and post-commit faults: stall, cut, malformed JSON, provider error event, hang;
-  - 429 cooldown;
-  - breaker open, half-open, and close;
-  - retry budget;
-  - routing goals, and a silent target tried last;
-  - client disconnect, slow consumer, slow upload;
-  - overload;
-  - graceful shutdown and grace expiry;
-  - streams longer than every server timeout;
-  - connection reuse;
-  - tool calls, plain and streamed, also after a failover;
-  - goroutine leaks;
-  - header hygiene: provider keys are sent upstream and client keys never are.
+- **Coverage:** pre- and post-commit faults (stall, cut, malformed JSON, provider error
+  event, hang), 429 cooldown, breaker open, half-open and close, retry budget, routing goals
+  and a silent target tried last, client disconnect, slow consumer, slow upload, overload,
+  graceful shutdown and grace expiry, streams longer than every server timeout, connection
+  reuse, tool calls (plain, streamed and after a failover), goroutine leaks, and header
+  hygiene (provider keys are sent upstream and client keys never are).
 
 ## What has been validated against what
 
@@ -243,8 +241,22 @@ flowchart LR
 | Ollama 0.40.19 (`llama3.2:1b`) | Plain and streamed answers, and failover to `mock-a` while Ollama is stopped, with `configs/ollama.json` as it is. With 0.40.22, tool calls: plain and streamed, the turn that sends the tool's result back, and failover from a provider that is down |
 | llama.cpp server b12823 (`llama3.2:1b`) | The same checks, with a copy of `configs/ollama.json` that points at the server |
 | vLLM 0.34.0 (`Qwen2.5-0.5B-Instruct`) | The same checks, with a copy of `configs/ollama.json`; also the breaker opening while vLLM restarted and closing after one trial request |
-| Hosted OpenAI-compatible APIs | NVIDIA (`moonshotai/kimi-k3.1-pro`) and Groq (`openai/gpt-oss-20b`), 2026-12-14: plain and streamed answers, with and without the usage chunk; tool calls, plain and streamed, and the turn that sends the tool's result back; failover from a provider that is down, and to `mock-a` after a wrong model name or a wrong key. Groq passed all of them in one run; NVIDIA over two runs, as it sometimes answered 429 (passed on to the client) or 503 (retried). Groq puts `usage` on its last answer chunk even when the client did not ask, and the gateway passes it on. Optional; hosted APIs may charge, and both checks ran on free-tier keys. Never needed for development. `configs/hosted-optional.json` sets up the Groq model with `mock-a` as the fallback. |
+| Hosted OpenAI-compatible APIs | NVIDIA (`moonshotai/kimi-k3.1-pro`) and Groq (`openai/gpt-oss-20b`), 2026-12-14: see [below](#hosted-apis) |
 | Docker image / Compose | Built and run with Docker 29.9.3 and Compose 5.7.0: failover, streaming, `/metrics`, the Prometheus profile (3.16.0), non-root containers, the health check, and long streams draining on stop ([Shutdown](docs/operations.md#shutdown)). The published `v1.0.0` image answered requests on Intel/AMD; on ARM, emulated, only that it starts was checked |
+
+### Hosted APIs
+
+The check covered plain and streamed answers, with and without the usage chunk; tool calls,
+plain and streamed, and the turn that sends the tool's result back; and failover from a
+provider that is down, and to `mock-a` after a wrong model name or a wrong key.
+
+Groq passed all of it in one run. NVIDIA passed over two runs, as it sometimes answered 429
+(passed on to the client) or 503 (retried). Groq puts `usage` on its last answer chunk even
+when the client did not ask, and the gateway passes it on.
+
+Hosted APIs are optional, never needed for development, and may charge; both checks ran on
+free-tier keys. `configs/hosted-optional.json` sets up the Groq model with `mock-a` as the
+fallback.
 
 ## Limitations and future work
 

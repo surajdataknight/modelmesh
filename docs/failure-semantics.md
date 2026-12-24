@@ -66,10 +66,11 @@ counted on their own (`TestBrokenStreamsOpenBreaker`, `TestBreakerBrokenStreams`
   breaker. Plain answers in between do not matter.
 - A stream that ends cleanly restarts the count. One that its client left, or that
   `timeouts.request` or a shutdown ended, is left out of it.
-- The order is that of their starts, because a broken stream ends sooner than a clean one:
-  a provider that breaks some of many streams running side by side is not taken for a dead
-  one (`TestSomeBrokenStreamsLeaveBreakerClosed`). With streams running side by side, it can
-  take more broken ones in a row than `failure_threshold`, usually less than twice as many.
+- Streams are counted in the order they start, not the order they end. A broken stream ends
+  sooner than a clean one, so counting by end would take a provider that breaks some of many
+  parallel streams for a dead one (`TestSomeBrokenStreamsLeaveBreakerClosed`). With parallel
+  streams, opening can take more broken ones in a row than `failure_threshold`, usually less
+  than twice as many.
 - If the stream of a half-open probe breaks, the breaker opens again at once
   (`TestBreakerProbeStream`).
 
