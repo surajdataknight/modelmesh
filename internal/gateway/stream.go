@@ -72,8 +72,7 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 	a.tk = t.br.StreamStarted(a.tk)
 	// The idle window covers only waits on the provider: time spent writing to
 	// a slow client must not count against it.
-	wd.kick()
-	wd.stop()
+	wd.commit()
 	now := g.now()
 	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
 	t.s.answered(pd, now, now.Sub(pd.sent).Seconds())
@@ -286,10 +285,13 @@ func startWatchdog(first, idle time.Duration, cancel context.CancelCauseFunc) *w
 	return w
 }
 
-// kick records an event and starts a new idle window.
-func (w *watchdog) kick() {
+// commit ends the first-token window: the first event has arrived.
+func (w *watchdog) commit() {
 	w.started.Store(true)
-	w.timer.Reset(w.idle)
+	w.timer.Stop()
 }
+
+// kick starts an idle window, just before a wait for the next event.
+func (w *watchdog) kick() { w.timer.Reset(w.idle) }
 
 func (w *watchdog) stop() { w.timer.Stop() }

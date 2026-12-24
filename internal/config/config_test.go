@@ -236,7 +236,7 @@ func TestKeysFileCommentsNeverBecomeKeys(t *testing.T) {
 			}
 			cfg := Defaults()
 			cfg.Auth.KeysFile = path
-			if err := cfg.resolveSecrets(func(string) string { return "" }); err != nil {
+			if err := cfg.resolveSecrets(env(nil)); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(cfg.Auth.Keys, c.want) {

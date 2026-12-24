@@ -60,28 +60,35 @@ func (r *Reader) Reset(src io.Reader, maxEvent int) {
 // a partial one to finish arriving. Comments, blank lines and fields other
 // than data do not make an event: Next skips them and reads on.
 func (r *Reader) EventBuffered() bool {
-	n := r.br.Buffered()
-	if n == 0 {
-		return false
-	}
-	b, _ := r.br.Peek(n) // never blocks: n bytes are already buffered
+	b, _ := r.br.Peek(r.br.Buffered()) // never blocks: the bytes are already buffered
 	hasData := false
 	for {
 		i := bytes.IndexByte(b, '\n')
 		if i < 0 {
 			return false
 		}
-		line := bytes.TrimSuffix(b[:i], carriageReturn)
+		line := trimEOL(b[:i+1])
 		b = b[i+1:]
-		switch {
-		case len(line) == 0:
-			if hasData {
-				return true
-			}
-		case bytes.HasPrefix(line, dataField) && (len(line) == len(dataField) || line[len(dataField)] == ':'):
+		if len(line) == 0 && hasData {
+			return true
+		}
+		if _, ok := dataValue(line); ok {
 			hasData = true
 		}
 	}
+}
+
+// dataValue returns what a line adds to its event's data. ok is false for
+// blank lines, comments and fields other than data.
+func dataValue(line []byte) (value []byte, ok bool) {
+	field := line
+	if i := bytes.IndexByte(line, ':'); i >= 0 {
+		field, value = line[:i], line[i+1:]
+		if len(value) > 0 && value[0] == ' ' {
+			value = value[1:]
+		}
+	}
+	return value, string(field) == "data" // OpenAI-dialect streams use no other field
 }
 
 // Next returns the data payload of the next event. Multi-line data fields
@@ -108,18 +115,9 @@ func (r *Reader) Next() ([]byte, error) {
 			}
 			continue // empty event or keep-alive blank line
 		}
-		if line[0] == ':' {
-			continue // comment / heartbeat
-		}
-		field, value := line, []byte(nil)
-		if i := bytes.IndexByte(line, ':'); i >= 0 {
-			field, value = line[:i], line[i+1:]
-			if len(value) > 0 && value[0] == ' ' {
-				value = value[1:]
-			}
-		}
-		if string(field) != "data" {
-			continue // event:, id:, retry: are not used by OpenAI-dialect streams
+		value, ok := dataValue(line)
+		if !ok {
+			continue // comment / heartbeat, or another field
 		}
 		if r.hasData {
 			r.data = append(r.data, '\n')
@@ -174,9 +172,6 @@ func trimEOL(b []byte) []byte {
 }
 
 var (
-	dataField      = []byte("data")
-	carriageReturn = []byte("\r")
-
 	dataPrefix = []byte("data: ")
 	eventEnd   = []byte("\n\n")
 	newline    = []byte("\n")

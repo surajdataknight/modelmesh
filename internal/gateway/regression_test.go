@@ -3,16 +3,11 @@ package gateway
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,31 +22,21 @@ import (
 	"github.com/surajdataknight/modelmesh/internal/sse"
 )
 
-// writeTestCert writes a throwaway certificate for 127.0.0.1.
+// writeTestCert writes httptest's certificate for 127.0.0.1 to files.
 func writeTestCert(t *testing.T) config.TLS {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "localhost"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kb, err := x509.MarshalECPrivateKey(key)
+	ts := httptest.NewTLSServer(nil)
+	defer ts.Close()
+	cert := ts.TLS.Certificates[0]
+	kb, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	out := config.TLS{CertFile: filepath.Join(dir, "cert.pem"), KeyFile: filepath.Join(dir, "key.pem")}
 	for path, block := range map[string]*pem.Block{
-		out.CertFile: {Type: "CERTIFICATE", Bytes: der},
-		out.KeyFile:  {Type: "EC PRIVATE KEY", Bytes: kb},
+		out.CertFile: {Type: "CERTIFICATE", Bytes: cert.Certificate[0]},
+		out.KeyFile:  {Type: "PRIVATE KEY", Bytes: kb},
 	} {
 		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
 			t.Fatal(err)
@@ -85,16 +70,8 @@ func TestTLSAnswersOutliveClientWrite(t *testing.T) {
 			defer func() { _ = srv.Shutdown(context.Background()); <-done }()
 			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}
 			defer tr.CloseIdleConnections()
-			req, err := http.NewRequest(http.MethodPost, strings.Replace(url, "http://", "https://", 1)+"/v1/chat/completions",
-				strings.NewReader(chatBody("a-only", c.stream, "")))
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.Header.Set("Authorization", "Bearer "+testKey)
-			resp, err := (&http.Client{Transport: tr, Timeout: 8 * time.Second}).Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
+			client := &http.Client{Transport: tr, Timeout: 8 * time.Second}
+			resp := postTo(t, client, strings.Replace(url, "http://", "https://", 1), chatBody("a-only", c.stream, ""))
 			defer resp.Body.Close()
 			body, err := io.ReadAll(resp.Body)
 			if err != nil || resp.StatusCode != http.StatusOK {
@@ -118,16 +95,7 @@ func TestUnreadBodyDoesNotHoldConnection(t *testing.T) {
 	defer func() { _ = srv.Shutdown(context.Background()); <-done }()
 	addr := strings.TrimPrefix(url, "http://")
 
-	first, err := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(chatBody("m", false, "")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	first.Header.Set("Authorization", "Bearer "+testKey)
-	resp, err := h.client.Do(first) // uses up the key's one token
-	if err != nil {
-		t.Fatal(err)
-	}
-	discard(resp)
+	discard(postTo(t, h.client, url, chatBody("m", false, ""))) // uses up the key's one token
 
 	auth := "Authorization: Bearer " + testKey + "\r\n"
 	for _, c := range []struct{ name, line, header string }{
@@ -163,22 +131,13 @@ func TestAnswersOutliveBodyRead(t *testing.T) {
 		})
 	srv, url, done := startServer(t, h)
 	defer func() { _ = srv.Shutdown(context.Background()); <-done }()
-	h.ts.URL = url
-	first := h.post(context.Background(), chatBody("a-only", true, ""))
-	second := make(chan int, 1)
-	go func() {
-		resp, err := h.postErr(context.Background(), chatBody("a-only", false, ""))
-		if err != nil {
-			second <- 0
-			return
-		}
-		second <- discard(resp)
-	}()
+	first := postTo(t, h.client, url, chatBody("a-only", true, ""))
+	// waits for the slot until the first stream ends, well past body_read
+	if status := discard(postTo(t, h.client, url, chatBody("a-only", false, ""))); status != http.StatusOK {
+		t.Fatalf("queued request: status %d", status)
+	}
 	if r := readStream(first); !r.done {
 		t.Fatalf("stream cut short: %+v", r)
-	}
-	if status := <-second; status != http.StatusOK {
-		t.Fatalf("queued request: status %d", status)
 	}
 }
 

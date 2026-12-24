@@ -91,10 +91,11 @@ func NewBreaker(threshold int, openFor time.Duration, maxProbes int, now func() 
 }
 
 // Allow reports whether an attempt may proceed. Every allowed attempt must
-// be followed by exactly one Done call with the returned ticket.
+// be followed by exactly one Done or StreamStarted call with the returned
+// ticket.
 func (b *Breaker) Allow() (Ticket, bool) {
 	b.mu.Lock()
-	from := b.state
+	defer b.unlock(b.state)
 	allowed := false
 	switch b.state {
 	case Closed:
@@ -111,11 +112,7 @@ func (b *Breaker) Allow() (Ticket, bool) {
 			allowed = true
 		}
 	}
-	t := Ticket{gen: b.gen}
-	to := b.state
-	b.mu.Unlock()
-	b.notify(from, to)
-	return t, allowed
+	return Ticket{gen: b.gen}, allowed
 }
 
 // Done records the result of an allowed attempt. The result is dropped if
@@ -124,11 +121,8 @@ func (b *Breaker) Allow() (Ticket, bool) {
 // free a half-open probe slot it never took.
 func (b *Breaker) Done(t Ticket, r Result) {
 	b.mu.Lock()
-	from := b.state
+	defer b.unlock(b.state)
 	b.done(t, r)
-	to := b.state
-	b.mu.Unlock()
-	b.notify(from, to)
 }
 
 func (b *Breaker) done(t Ticket, r Result) {
@@ -164,24 +158,22 @@ func (b *Breaker) done(t Ticket, r Result) {
 // StreamEnded with the ticket it returns.
 func (b *Breaker) StreamStarted(t Ticket) Ticket {
 	b.mu.Lock()
-	from := b.state
-	if t.gen == b.gen {
-		b.done(t, Success)
-		if from == HalfOpen {
-			// This probe has just closed the breaker. Alone in its group, it
-			// opens it again if its stream breaks.
-			t = Ticket{gen: b.gen, group: &streamGroup{intact: 1}}
-		} else {
-			if b.group == nil || b.group.room == 0 {
-				b.group = &streamGroup{room: b.threshold, intact: b.threshold}
-			}
-			b.group.room--
-			t.group = b.group
-		}
+	defer b.unlock(b.state)
+	if t.gen != b.gen {
+		return t
 	}
-	to := b.state
-	b.mu.Unlock()
-	b.notify(from, to)
+	probe := b.state == HalfOpen
+	b.done(t, Success)
+	if probe {
+		// This probe has just closed the breaker. Alone in its group, it
+		// opens it again if its stream breaks.
+		return Ticket{gen: b.gen, group: &streamGroup{intact: 1}}
+	}
+	if b.group == nil || b.group.room == 0 {
+		b.group = &streamGroup{room: b.threshold, intact: b.threshold}
+	}
+	b.group.room--
+	t.group = b.group
 	return t
 }
 
@@ -190,27 +182,26 @@ func (b *Breaker) StreamStarted(t Ticket) Ticket {
 // reason. Like Done, it drops the result of a stream from an earlier round.
 func (b *Breaker) StreamEnded(t Ticket, r Result) {
 	b.mu.Lock()
-	from := b.state
-	if g := t.group; g != nil && t.gen == b.gen {
-		switch r {
-		case Success:
-			if g == b.group {
-				b.group = nil // it can no longer open the breaker
-			}
-		case Failure:
-			g.intact--
-			if g.intact == 0 {
-				b.trip()
-			}
-		case Ignore:
-			if g == b.group {
-				g.room++ // the next stream takes its place
-			}
+	defer b.unlock(b.state)
+	g := t.group
+	if g == nil || t.gen != b.gen {
+		return
+	}
+	switch r {
+	case Success:
+		if g == b.group {
+			b.group = nil // it can no longer open the breaker
+		}
+	case Failure:
+		g.intact--
+		if g.intact == 0 {
+			b.trip()
+		}
+	case Ignore:
+		if g == b.group {
+			g.room++ // the next stream takes its place
 		}
 	}
-	to := b.state
-	b.mu.Unlock()
-	b.notify(from, to)
 }
 
 // State returns the current state without side effects. An open breaker
@@ -236,7 +227,11 @@ func (b *Breaker) trip() {
 	b.probes = 0
 }
 
-func (b *Breaker) notify(from, to State) {
+// unlock releases the lock, then reports a change from the state it was
+// taken in. Deferred, its argument is read while the lock is held.
+func (b *Breaker) unlock(from State) {
+	to := b.state
+	b.mu.Unlock()
 	if from != to && b.onChange != nil {
 		b.onChange(from, to)
 	}
