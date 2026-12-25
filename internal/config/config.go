@@ -145,10 +145,14 @@ type Retry struct {
 	// BudgetMinPerSecond guarantees a floor of retries per second so that
 	// low-traffic gateways can still retry.
 	BudgetMinPerSecond float64 `json:"budget_min_per_second"`
-	// DefaultCooldown applies after a 429 without a usable Retry-After.
+	// DefaultCooldown applies after a 429 that does not say how long to wait.
 	DefaultCooldown Duration `json:"default_cooldown"`
-	// MaxCooldown caps any upstream Retry-After value.
+	// MaxCooldown caps the wait a provider asks for, unless a daily quota
+	// is used up.
 	MaxCooldown Duration `json:"max_cooldown"`
+	// DailyCooldown applies after a 429 that says a daily quota is used up
+	// but not for how long.
+	DailyCooldown Duration `json:"daily_cooldown"`
 }
 
 // Breaker configures the circuit breaker kept for each model on each provider.
@@ -331,6 +335,7 @@ func Defaults() Config {
 			BudgetMinPerSecond: 5,
 			DefaultCooldown:    Duration(time.Second),
 			MaxCooldown:        Duration(time.Minute),
+			DailyCooldown:      Duration(time.Hour),
 		},
 		Breaker: Breaker{
 			FailureThreshold: 5,
@@ -538,6 +543,9 @@ func (c *Config) Validate() error {
 	}
 	if r.DefaultCooldown <= 0 || r.MaxCooldown < r.DefaultCooldown {
 		add("retry: default_cooldown must be positive and max_cooldown >= default_cooldown")
+	}
+	if r.DailyCooldown <= 0 || r.DailyCooldown.D() > 24*time.Hour {
+		add("retry.daily_cooldown: must be positive and at most 24h")
 	}
 
 	b := c.Breaker

@@ -19,8 +19,9 @@ it, failures arrive in-band and are never retried.
 | Failure | Gateway behavior | Breaker | Test |
 |---|---|---|---|
 | 5xx or 408 | Fail over immediately to the next untried target (another model on the same provider counts as untried); repeat a target only with backoff and budget | failure | `TestFailoverOn5xxBeforeCommit`, `TestSecondModelOnSameProviderIsFailover`, `TestRetriesAreBoundedByMaxAttempts` |
-| 429 with `Retry-After` | That target (the model on that provider) cools down for `Retry-After` (capped) and is skipped until then; fail over. Each model on a provider has its own cooldown, so the provider's other models are still tried | ignored | `TestRateLimitedProviderCoolsDownAndIsSkipped`, `TestRateLimitedModelLeavesOtherModelsAvailable` |
-| Every target is cooling down | `429 upstream_rate_limited` with `Retry-After` = smallest remaining cooldown | — | `TestAllProvidersRateLimitedReturns429WithRetryAfter` |
+| 429 | That target (the model on that provider) cools down for the wait the provider gives (`Retry-After`, or `retryDelay` in Google's error body), capped at `max_cooldown`, and is skipped until then; fail over. Each model on a provider has its own cooldown, so the provider's other models are still tried | ignored | `TestRateLimitedProviderCoolsDownAndIsSkipped`, `TestRateLimitedModelLeavesOtherModelsAvailable`, `TestStalled429BodyFailsOver` |
+| 429 that says a [daily limit](#daily-limits) is used up | As above, but the wait is not capped at `max_cooldown`: up to 24 hours, or `daily_cooldown` if the provider gives none | ignored | `TestQuotaIn429Body`, `TestUsedUpModelIsSkippedByFailover` |
+| Every target is cooling down | `429 upstream_rate_limited` with `Retry-After` = smallest remaining cooldown; `429 insufficient_quota` if all of them have used up a daily limit | — | `TestAllProvidersRateLimitedReturns429WithRetryAfter`, `TestQuotaAcrossTargets` |
 | No answer before `first_token` (streams) | Attempt cancelled (the provider sees the disconnect); fail over | failure | `TestFirstTokenTimeoutFailsOver` |
 | No answer before `attempt` (non-streaming) | Attempt cancelled; fail over | failure | `TestTargetTimeoutsReplaceGlobalOnes/attempt` |
 | Connection to the provider dies silently (for example, a firewall drops it) | The request on it times out as in the two rows above, and that connection is not used again. Providers are called over HTTP/1.1, so each open request has its own connection and the others are not affected. Idle connections that died with it are closed within 30 seconds; until then, a request sent on one times out too | failure | `TestSilentConnectionDoesNotBlockProvider`, `TestKeepAliveFindsDeadConnections` |
@@ -46,6 +47,20 @@ with no `Retry-After`, although the other target only asked it to wait.
 While a provider stays silent, a client that disconnects before `first_token` or `attempt`
 runs out gets no failover, and the breaker does not count that attempt. Keep both shorter
 than your clients' own timeout.
+
+### Daily limits
+
+Free plans often have a limit per day beside the one per minute, and answer 429 for both.
+ModelMesh reads the error body to tell them apart. A daily limit is used up when:
+
+- the error has a Google `quotaId` that contains `PerDay` (Google's message can be the
+  same for every limit, so it is not used);
+- or, without a `quotaId`, the error code is `insufficient_quota` (OpenAI: the account is
+  out of credit) or the message contains "per day" (Groq).
+
+A 429 that names no limit is treated as a short one. When a provider names a daily limit
+but asks for a short wait, the model is asked again after that wait. Cooldowns are kept in
+memory, so a restarted gateway asks a used up model once more.
 
 ## Upstream failures after the commit point (streams)
 

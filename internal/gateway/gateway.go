@@ -70,6 +70,7 @@ type target struct {
 	s       *speed               // shared by every route with this provider and model
 	br      *resilience.Breaker  // shared the same way
 	cd      *resilience.Cooldown // shared the same way
+	daily   *resilience.Cooldown // shared the same way
 	price   config.Price
 	quality int
 	// per-attempt timeouts: the target's own where set, else the global ones
@@ -77,12 +78,13 @@ type target struct {
 }
 
 // modelState is the circuit breaker and the 429 cooldown of one model on one
-// provider.
+// provider. daily runs beside cd while the cooldown is for a daily quota.
 type modelState struct {
 	provider string
 	model    string
 	b        *resilience.Breaker
 	cd       *resilience.Cooldown
+	daily    *resilience.Cooldown
 }
 
 type apiKey struct {
@@ -129,12 +131,12 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 			if speeds[key] == nil {
 				speeds[key] = &speed{}
 				ms := modelState{provider: t.Provider, model: t.Model, b: g.newBreaker(t.Provider, t.Model),
-					cd: resilience.NewCooldown(nil)}
+					cd: resilience.NewCooldown(nil), daily: resilience.NewCooldown(nil)}
 				states[key] = ms
 				g.perModel = append(g.perModel, ms)
 			}
 			ms := states[key]
-			tg := target{p: p, model: t.Model, s: speeds[key], br: ms.b, cd: ms.cd, price: cfg.TargetPrice(t)}
+			tg := target{p: p, model: t.Model, s: speeds[key], br: ms.b, cd: ms.cd, daily: ms.daily, price: cfg.TargetPrice(t)}
 			tg.firstToken, tg.idle, tg.attempt = cfg.TimeoutsFor(t)
 			if t.Quality != nil {
 				tg.quality = *t.Quality

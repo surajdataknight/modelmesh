@@ -164,7 +164,8 @@ described in [docs/configuration.md](docs/configuration.md).
   - first-token, idle, attempt, and overall request deadlines; a target can set its own
     first three, for a slow model such as a reasoning model;
   - a circuit breaker per model on each provider, with half-open probes;
-  - a cooldown on 429 per model on each provider, honoring `Retry-After`;
+  - a cooldown on 429 per model on each provider, honoring the wait the provider asks for;
+    a model whose daily limit is used up is skipped for up to 24 hours;
   - per-provider and global concurrency limits with immediate load shedding;
   - a per-key token bucket.
 - **Streaming:**
@@ -218,7 +219,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 143 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
+- **Size:** 150 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real HTTP
   servers over loopback: `mockllm`, or a small handler where a test needs an answer the
@@ -228,12 +229,12 @@ flowchart LR
 - **Sensitive regression tests:** every regression test for a bug found during
   development was checked to *fail* against the buggy code.
 - **Coverage:** pre- and post-commit faults (stall, cut, malformed JSON, provider error
-  event, hang), a provider connection that dies silently, 429 cooldown, breaker open,
-  half-open and close, retry budget, routing goals and a silent target tried last, client
-  disconnect, slow consumer, slow upload, overload, graceful shutdown and grace expiry,
-  streams longer than every server timeout, connection reuse, tool calls (plain, streamed
-  and after a failover), goroutine leaks, and header hygiene (provider keys are sent
-  upstream and client keys never are).
+  event, hang), a provider connection that dies silently, 429 cooldown and daily limits,
+  breaker open, half-open and close, retry budget, routing goals and a silent target tried
+  last, client disconnect, slow consumer, slow upload, overload, graceful shutdown and
+  grace expiry, streams longer than every server timeout, connection reuse, tool calls
+  (plain, streamed and after a failover), goroutine leaks, and header hygiene (provider
+  keys are sent upstream and client keys never are).
 
 ## What has been validated against what
 

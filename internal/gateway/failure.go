@@ -38,6 +38,7 @@ type failKind struct {
 var (
 	// No attempt was made, or none is left.
 	kindAllCoolingDown = failKind{"", endRequest, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "upstream_rate_limited", outUpstreamLimit}
+	kindQuotaUsedUp    = failKind{"", endRequest, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "insufficient_quota", outUpstreamLimit}
 	kindNoTarget       = failKind{"", endRequest, resilience.Ignore, http.StatusServiceUnavailable, api.TypeOverloaded, "no_available_provider", outOverloaded}
 	kindBudgetSpent    = failKind{"", endRequest, resilience.Ignore, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError}
 	kindInternal       = failKind{"internal", endRequest, resilience.Ignore, http.StatusInternalServerError, api.TypeServer, "internal_error", outUpstreamError}
@@ -85,22 +86,12 @@ func (g *Gateway) attemptFailed(a *attemptState, f *failure) (bool, *failure) {
 	return false, f
 }
 
-// statusFailure classifies a non-2xx upstream response. A 429 cools down
-// only this target: rate limits are often per model, so the provider's
-// other models are still tried.
-func (g *Gateway) statusFailure(t target, resp *http.Response) *failure {
-	p, code := t.p, resp.StatusCode
+// statusFailure classifies a non-2xx upstream response.
+func (g *Gateway) statusFailure(a *attemptState) *failure {
+	p, resp, code := a.t.p, a.resp, a.resp.StatusCode
 	switch {
 	case code == http.StatusTooManyRequests:
-		d, ok := resilience.ParseRetryAfter(resp.Header.Get("Retry-After"), g.now())
-		if !ok || d <= 0 {
-			d = g.cfg.Retry.DefaultCooldown.D()
-		}
-		d = min(d, g.cfg.Retry.MaxCooldown.D())
-		t.cd.Start(d)
-		f := newFailure(kindRateLimited, "upstream provider rate limited the request")
-		f.retryAfter = d
-		return f
+		return g.rateLimited(a)
 	case code == http.StatusRequestTimeout || code >= 500:
 		f := newFailure(kindHTTPError, "upstream provider returned HTTP "+strconv.Itoa(code))
 		f.result = "error_" + strconv.Itoa(code)

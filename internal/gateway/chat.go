@@ -272,6 +272,9 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 			last.retryAfter = time.Second
 		}
 	}
+	if last.outcome == outUpstreamLimit {
+		last = limitFailure(last, targets)
+	}
 	g.writeFailure(w, rc, st, last)
 }
 
@@ -320,7 +323,7 @@ func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.R
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		f := g.statusFailure(t, resp)
+		f := g.statusFailure(a)
 		drain(resp.Body, a.cancel) // so a 429 or 5xx does not cost a new connection
 		return g.attemptFailed(a, f)
 	}

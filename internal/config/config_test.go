@@ -91,6 +91,24 @@ func TestShutdownDelay(t *testing.T) {
 	}
 }
 
+func TestDailyCooldown(t *testing.T) {
+	keys := env(map[string]string{"MODELMESH_API_KEYS": "sk-test-local-key"})
+	cfg, err := Parse([]byte(minimal), keys)
+	if err != nil || cfg.Retry.DailyCooldown.D() != time.Hour {
+		t.Fatalf("default daily_cooldown = %v, err %v; want 1h", cfg.Retry.DailyCooldown.D(), err)
+	}
+	for v, ok := range map[string]bool{"30s": true, "24h": true, "0s": false, "-1h": false, "25h": false} {
+		raw := strings.Replace(minimal, "{", `{"retry": {"daily_cooldown": "`+v+`"},`, 1)
+		cfg, err := Parse([]byte(raw), keys)
+		if ok && (err != nil || cfg.Retry.DailyCooldown.D().String() == time.Hour.String()) {
+			t.Errorf("daily_cooldown %s: err = %v; want it accepted and used", v, err)
+		}
+		if !ok && (err == nil || !strings.Contains(err.Error(), "retry.daily_cooldown: must be positive and at most 24h")) {
+			t.Errorf("daily_cooldown %s: err = %v; want it refused", v, err)
+		}
+	}
+}
+
 func TestTargetTimeouts(t *testing.T) {
 	keys := env(map[string]string{"MODELMESH_API_KEYS": "sk-test-local-key"})
 	withTimeouts := func(o string) string {

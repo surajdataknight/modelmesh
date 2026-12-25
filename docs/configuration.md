@@ -56,8 +56,9 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `retry.base_backoff`, `retry.max_backoff` | `"100ms"`, `"2s"` | Full-jitter backoff, used only when repeating an already-tried target (the same model on the same provider) |
 | `retry.budget_ratio` | `0.2` | Repeat attempts allowed per request, on average |
 | `retry.budget_min_per_second` | `5` | Retry-budget floor for low traffic |
-| `retry.default_cooldown` | `"1s"` | Cooldown after a 429 without `Retry-After` (each model on each provider has its own) |
-| `retry.max_cooldown` | `"1m"` | Cap on any `Retry-After` |
+| `retry.default_cooldown` | `"1s"` | Cooldown after a 429 that does not say how long to wait (each model on each provider has its own) |
+| `retry.max_cooldown` | `"1m"` | Cap on the wait a provider asks for, except after a daily limit |
+| `retry.daily_cooldown` | `"1h"` | Cooldown after a 429 that says a [daily limit](failure-semantics.md#daily-limits) is used up but not for how long. At most 24h. |
 | `breaker.failure_threshold` | `5` | Consecutive failures that open a breaker (each model on each provider has its own). Streams that break after their first event are counted separately and open it too ([details](failure-semantics.md#upstream-failures-after-the-commit-point-streams)) |
 | `breaker.open_duration` | `"10s"` | Time before a half-open probe |
 | `breaker.half_open_probes` | `1` | Concurrent probes while half-open |
