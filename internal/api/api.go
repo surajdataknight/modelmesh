@@ -173,11 +173,13 @@ func contentLen(c json.RawMessage) int {
 // is always requested so the gateway can account tokens even when the client
 // did not ask for them (the extra chunk is filtered out before the client
 // sees it). params are the target's own fields: each one is added unless the
-// client sent a field of that name.
+// client sent that setting.
 func (r *ChatRequest) UpstreamBody(upstreamModel string, params map[string]json.RawMessage) ([]byte, error) {
 	out := make(map[string]json.RawMessage, len(r.raw)+len(params)+1)
 	for k, v := range params {
-		out[k] = v
+		if _, sent := r.raw[otherName[k]]; !sent {
+			out[k] = v
+		}
 	}
 	for k, v := range r.raw {
 		out[k] = v
@@ -202,6 +204,13 @@ func (r *ChatRequest) UpstreamBody(upstreamModel string, params map[string]json.
 		out["stream_options"] = b
 	}
 	return json.Marshal(out)
+}
+
+// otherName holds the settings that have two names. Providers may refuse a
+// request that has both.
+var otherName = map[string]string{
+	"max_tokens":            "max_completion_tokens",
+	"max_completion_tokens": "max_tokens",
 }
 
 // ChunkInfo is what the gateway learns from one streamed chunk.

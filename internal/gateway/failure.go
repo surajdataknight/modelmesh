@@ -37,9 +37,9 @@ type failKind struct {
 // Reasons in the X-ModelMesh-Moves header.
 const (
 	moveBusy    = "busy"    // not reachable, answered with a server error, or no free slot
-	moveSlow    = "slow"    // no answer in time, or slower than hedge_after
+	moveSlow    = "slow"    // no answer in time (also a 504), or slower than hedge_after
 	moveFull    = "full"    // over a rate limit that is not a daily one
-	moveUsedUp  = "used up" // over a daily limit
+	moveUsedUp  = "used up" // over a daily limit, or out of credit
 	moveResting = "resting" // its circuit breaker is open
 	moveFailed  = "failed"  // refused the gateway's key, lacks the model, or sent a broken answer
 )
@@ -103,6 +103,9 @@ func (g *Gateway) statusFailure(a *attemptState) *failure {
 	case code == http.StatusRequestTimeout || code >= 500:
 		f := newFailure(kindHTTPError, "upstream provider returned HTTP "+strconv.Itoa(code))
 		f.result = "error_" + strconv.Itoa(code)
+		if code == http.StatusGatewayTimeout {
+			f.move = moveSlow
+		}
 		return f
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		g.log.Error("upstream rejected provider credentials", "provider", p.Name, "status", code)
@@ -111,7 +114,9 @@ func (g *Gateway) statusFailure(a *attemptState) *failure {
 		// The operator's bill, not the client's mistake: handled like a
 		// rejected key, but the log names the real cause.
 		g.log.Error("upstream provider account or key is out of credit", "provider", p.Name, "status", code)
-		return newFailure(kindAuthError, "upstream provider refused the gateway's account")
+		f := newFailure(kindAuthError, "upstream provider refused the gateway's account")
+		f.move = moveUsedUp
+		return f
 	case code == http.StatusNotFound:
 		return newFailure(kindNotFound, "upstream provider does not serve the configured model")
 	case code >= 400:

@@ -60,7 +60,8 @@ spacing, key order, and string escapes may differ from what the client sent. Whe
 field works depends on the upstream. The gateway doesn't claim universal compatibility.
 
 A target can add fields of its own (`params` in the [configuration](configuration.md#reference)).
-They fill in what the client left out and never replace a field it sent.
+They fill in what the client left out and never replace a field it sent. `max_tokens` and
+`max_completion_tokens` count as one field here.
 
 ## Not supported
 
@@ -88,12 +89,12 @@ listed once, with its first reason:
 
 | Reason | The model |
 |---|---|
-| `busy` | could not be reached, answered with a server error (5xx, 408, or an error inside a 200), or its provider has no free slot (`max_concurrent`) |
-| `slow` | had not begun its answer after `hedge_after`, or ran into `first_token`, `idle` or `attempt` |
+| `busy` | could not be reached, answered with a server error (408, a 5xx other than 504, or an error inside a 200), or its provider has no free slot (`max_concurrent`) |
+| `slow` | had not begun its answer after `hedge_after`, ran into `first_token`, `idle` or `attempt`, or its provider answered 504 |
 | `full` | is over a rate limit that is not a daily one |
-| `used up` | is over its [daily limit](failure-semantics.md#daily-limits) |
+| `used up` | is over its [daily limit](failure-semantics.md#daily-limits), or its account is out of credit |
 | `resting` | has an open circuit breaker |
-| `failed` | failed in another way: refused the gateway's key, has no credit left, is unknown to the provider, or sent a broken answer |
+| `failed` | failed in another way: refused the gateway's key, is unknown to the provider, or sent a broken answer |
 
 A model that failed once and then gave the answer itself is not listed.
 

@@ -234,8 +234,11 @@ func TestHedgeWaitsForTextNotTheFirstEvent(t *testing.T) {
 	if r.provider != "b" || r.took > 600*time.Millisecond || r.events != strings.Join(b.events(), "\n") || !r.done {
 		t.Fatalf("got %+v; want b's stream alone, before a's text", r)
 	}
-	// a had begun, so it is known to work and need not go on
-	eventually(t, "a cancelled", func() bool { return a.cancelled.Load() == 1 && h.results("a", "unused") == 1 })
+	// a goes on, unseen, until its next event shows that it still works
+	if n := h.results("a", "unused"); n != 0 {
+		t.Errorf("a was counted before it sent anything more")
+	}
+	eventually(t, "a's next event, unseen", func() bool { return h.results("a", "unused") == 1 })
 }
 
 // Events held back while a race may start reach the client in order.
@@ -427,6 +430,65 @@ func TestHungTargetStillOpensItsBreaker(t *testing.T) {
 
 // An answer that comes too late for its client still shows that the target
 // works: it ends a row of failures.
+// An empty first event does not show that a model works: it may hang after it.
+func TestTargetThatHangsAfterItsFirstEventOpensItsBreaker(t *testing.T) {
+	const idle = 200 * time.Millisecond
+	run := func(steps ...step) (*harness, *scripted) {
+		a := &scripted{name: "a", steps: steps}
+		return newHedgeHarness(t, "30ms", []*scripted{a, says("b", 0)}, func(c *config.Config) {
+			c.Breaker.FailureThreshold = 3
+			c.Breaker.OpenDuration = config.Duration(time.Minute)
+			c.Timeouts.Idle = config.Duration(idle)
+		}), a
+	}
+	for _, c := range []struct {
+		name   string
+		steps  []step
+		result string
+	}{
+		{"empty event, then nothing", []step{{0, roleEvent("a")}, {never, ""}}, "idle_timeout"},
+		{"empty event after it has lost, then nothing", []step{{80 * time.Millisecond, roleEvent("a")}, {never, ""}}, "idle_timeout"},
+		{"empty event, then an error", []step{{0, roleEvent("a")}, {80 * time.Millisecond, `{"error":{"message":"overloaded"}}`}, {never, ""}}, "error_event"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, a := run(c.steps...)
+			for range 3 {
+				if r := h.ask(true); r.provider != "b" || !r.done {
+					t.Fatalf("got %+v; want b's answer", r)
+				}
+			}
+			eventually(t, "a's breaker to open", func() bool { return h.breaker("a", "x") == "open" })
+			if n := h.results("a", c.result); n != 3 {
+				t.Errorf("%v attempts on a ended with %s, want 3", n, c.result)
+			}
+			if r := h.ask(true); r.provider != "b" || r.attempts != "1" || a.hits.Load() != 3 {
+				t.Fatalf("got %+v, a asked %d times; want b alone now", r, a.hits.Load())
+			}
+		})
+	}
+	for _, c := range []struct {
+		name  string
+		steps []step
+	}{
+		{"slow, but it writes", []step{{0, roleEvent("a")}, {100 * time.Millisecond, textEvent("a", "x")}, {never, ""}}},
+		{"slow, but it thinks", []step{{0, roleEvent("a")}, {100 * time.Millisecond, thinkEvent("a", "x")}, {never, ""}}},
+		{"text as its first event, after it has lost", []step{{100 * time.Millisecond, textEvent("a", "x")}, {never, ""}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _ := run(c.steps...)
+			for range 4 {
+				if r := h.ask(true); r.provider != "b" {
+					t.Fatalf("got %+v; want b's answer", r)
+				}
+			}
+			eventually(t, "every slow answer", func() bool { return h.results("a", "unused") == 4 })
+			if s := h.breaker("a", "x"); s != "closed" {
+				t.Fatalf("the breaker of a slow but working target is %s", s)
+			}
+		})
+	}
+}
+
 func TestUnusedAnswerCountsOnTheBreaker(t *testing.T) {
 	bothKinds(t, func(t *testing.T, stream bool) {
 		h := newHedgeHarness(t, "20ms", []*scripted{says("a", 80*time.Millisecond), says("b", 0)},

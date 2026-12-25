@@ -22,7 +22,6 @@ const (
 // zero value is an attempt on its own.
 type racer struct {
 	race   atomic.Int32 // raceNone, raceOn or raceLost
-	began  atomic.Bool  // a stream's first event has come
 	held   [][]byte     // events after the first, read during the race and not sent yet
 	detach func() bool  // unties the attempt from the client's request
 	end    context.CancelCauseFunc
@@ -122,18 +121,17 @@ func (g *Gateway) second(wk *walk, slow *attemptState) *attemptState {
 }
 
 // lose ends an attempt that another one beat. The one asked first was slow, and
-// is left to run until its first event, or its whole plain answer: only that
-// tells a slow model from one that never answers, and a breaker that is told
-// nothing would never open for the second kind. Its own timeouts still apply.
+// is left to run until its whole plain answer, or until a stream shows that it
+// works (see hold): only that tells a slow model from one that never answers,
+// and a breaker that is told nothing would never open for the second kind. Its
+// own timeouts still apply.
 // The one asked second has done nothing wrong and is cancelled.
 func (g *Gateway) lose(a *attemptState, first bool) {
 	a.race.Store(raceLost)
 	a.detach() // the client's request may end first now
 	if first {
 		a.unlink = context.AfterFunc(g.unseen, func() { a.end(errShutdown) })
-		if !a.began.Load() {
-			return
-		}
+		return
 	}
 	a.cancel(errNotNeeded)
 }
@@ -158,20 +156,18 @@ func (a *attemptState) untie(ctx context.Context) {
 
 // hold reads a stream on until the answer itself begins, keeping the events
 // that come before it, at most max_event_bytes of them. It stops early once no
-// other attempt can win any more.
+// other attempt can win any more. One that has lost needs one more event: a
+// model may send an empty event at once and then hang.
 func (g *Gateway) hold(a *attemptState) *failure {
 	info := a.info
 	if info.HasContent || info.HasTool {
 		return nil
 	}
 	a.data = bytes.Clone(a.data) // the reader reuses its buffer
-	for size := len(a.data); a.race.Load() == raceOn && size <= g.cfg.Limits.MaxEventBytes; {
+	for size := len(a.data); a.race.Load() != raceNone && size <= g.cfg.Limits.MaxEventBytes; {
 		a.wd.kick()
 		ev, err := a.rd.Next()
 		a.wd.stop()
-		if a.race.Load() == raceLost {
-			return nil
-		}
 		if err != nil {
 			return g.preCommitStreamFailure(a, err)
 		}
@@ -186,7 +182,7 @@ func (g *Gateway) hold(a *attemptState) *failure {
 			return newFailure(kindMalformed, "upstream sent an invalid stream event")
 		case info.ErrorBody:
 			return newFailure(kindErrorEvent, "upstream reported an error before its answer")
-		case info.HasContent || info.HasTool:
+		case info.HasContent || info.HasTool || a.race.Load() == raceLost:
 			return nil
 		}
 	}

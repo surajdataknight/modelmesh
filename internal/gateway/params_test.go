@@ -94,3 +94,28 @@ func TestClientFieldWinsOverParams(t *testing.T) {
 	checkFields(t, "the provider", *up.last.Load(), map[string]string{
 		"max_tokens": "8192", "reasoning": `{"effort":"low","exclude":true}`, "seed": "null"})
 }
+
+// max_tokens and max_completion_tokens are two names of one setting, and a
+// provider may refuse a request with both.
+func TestClientTokenLimitWinsUnderEitherName(t *testing.T) {
+	names := []string{"max_tokens", "max_completion_tokens"}
+	for i, inConfig := range names {
+		other := names[1-i]
+		up := newToolUpstream(t)
+		h := newHarness(t, nil, func(c *config.Config) {
+			c.Providers = []config.Provider{{Name: "up", BaseURL: up.URL + "/v1", MaxConcurrent: 4}}
+			c.Models = []config.Model{{Name: "m", Targets: []config.Target{
+				targetJSON(t, `{"provider": "up", "model": "x", "params": {"`+inConfig+`": 8192, "seed": 7}}`),
+			}}}
+		})
+		for _, c := range []struct{ sent, config, client string }{
+			{`"` + other + `":50`, "", "50"},
+			{`"` + other + `":null`, "", "null"},
+			{`"top_p":0.9`, "8192", ""},
+		} {
+			discard(h.post(context.Background(), chatBody("m", false, c.sent)))
+			checkFields(t, "for "+c.sent+" the provider", *up.last.Load(), map[string]string{
+				inConfig: c.config, other: c.client, "seed": "7"})
+		}
+	}
+}

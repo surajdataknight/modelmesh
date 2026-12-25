@@ -87,18 +87,20 @@ func TestMoveReasons(t *testing.T) {
 		{"error with a success status", respond(200, `{"error":{"message":"overloaded"}}`), nil, nil, "busy"},
 		{"no free slot", fine, nil, func(h *harness) { first(h).p.Sem.TryAcquire() }, "busy"},
 		{"timeout", wait(time.Minute, fine), nil, nil, "slow"},
+		{"timeout at the provider", respond(504, "{}"), nil, nil, "slow"},
 		{"slower than hedge_after", wait(150*time.Millisecond, fine), hedge, nil, "slow"},
 		{"failed after hedge_after", wait(100*time.Millisecond, respond(503, "{}")), hedge, nil, "slow"},
 		{"minute limit", respond(429, groq429("tokens per minute (TPM)")), nil, nil, "full"},
 		{"cooling down", fine, nil, func(h *harness) { first(h).cd.Start(time.Minute) }, "full"},
 		{"daily limit", respond(429, groq429("tokens per day (TPD)")), nil, nil, "used up"},
+		{"out of credit, 429", respond(429, `{"error":{"message":"no credit","code":"insufficient_quota"}}`), nil, nil, "used up"},
+		{"out of credit, 402", respond(402, "{}"), nil, nil, "used up"},
 		{"used up before", fine, nil, func(h *harness) { first(h).daily.Start(time.Hour); first(h).cd.Start(time.Hour) }, "used up"},
 		{"breaker open", fine, func(c *config.Config) { c.Breaker.FailureThreshold = 1 }, func(h *harness) {
 			tk, _ := first(h).br.Allow()
 			first(h).br.Done(tk, resilience.Failure)
 		}, "resting"},
 		{"refused key", respond(401, "{}"), nil, nil, "failed"},
-		{"out of credit", respond(402, "{}"), nil, nil, "failed"},
 		{"unknown model", respond(404, "{}"), nil, nil, "failed"},
 		{"broken answer", respond(200, "{"), nil, nil, "failed"},
 		{"redirect", respond(302, ""), nil, nil, "failed"},

@@ -73,7 +73,7 @@ slow. Everything in this table happens before the commit point.
 | No other target can be asked, `max_attempts` is reached, or the retry budget is empty | The slow target goes on alone | — | `TestHedgeSkipsTargetsThatCannotAnswer`, `TestHedgesSpendTheRetryBudget` |
 | One of the two fails, also with a 400 | The other one goes on alone | as in the table above | `TestHedgeWithAFailingTarget` |
 | Both fail | The walk goes on with the targets not asked yet; a 400 from either ends the request | as in the table above | `TestHedgeWithAFailingTarget` |
-| The target asked first loses | It goes on, unseen, until its first event (streams) or whole answer, within its own timeouts | success or failure, by how it ends | `TestHungTargetStillOpensItsBreaker`, `TestUnusedAnswerCountsOnTheBreaker` |
+| The target asked first loses | It goes on, unseen, within its own timeouts: until its whole answer or, for a stream, until text, a tool call or, after an empty first event, one more event | success or failure, by how it ends | `TestHungTargetStillOpensItsBreaker`, `TestTargetThatHangsAfterItsFirstEventOpensItsBreaker`, `TestUnusedAnswerCountsOnTheBreaker` |
 | The target asked second loses | Cancelled | ignored | `TestHeldEventsAreNotLost` |
 | The client leaves, or `timeouts.request` ends | Both are cancelled | ignored | `TestClientGoneDuringARace`, `TestRequestDeadlineDuringARace` |
 | SIGTERM | Targets that go on unseen are cancelled at once | ignored | `TestShutdownEndsUnseenAttempts` |

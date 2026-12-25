@@ -192,8 +192,7 @@ func (g *Gateway) readFirstEvent(a *attemptState) *failure {
 	a.data, a.info = first, info
 	a.wd.commit()
 	g.answered(a, 1)
-	a.began.Store(true)
-	if a.race.Load() == raceOn {
+	if a.race.Load() != raceNone {
 		return g.hold(a)
 	}
 	return nil

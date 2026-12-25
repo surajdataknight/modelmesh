@@ -75,7 +75,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `models[].targets[].price_per_1k_prompt`, `price_per_1k_completion` | the provider's | This target's own price, for a provider that serves models at different prices |
 | `models[].targets[].quality` | — | A whole number, higher is better, that ranks targets for `best`. Set it on every target of a model or on none. |
 | `models[].targets[].timeouts` | the global ones | `{ "first_token": …, "idle": …, "attempt": … }` for this target, e.g. a reasoning model that thinks before its first token. A field left out keeps the global value; `timeouts.request` still bounds the whole request. |
-| `models[].targets[].params` | — | Request fields sent to this target only, e.g. `{ "max_tokens": 8192 }`. They fill in what the client left out: a field the client sends, even as `null`, wins. `model`, `messages`, `stream` and `stream_options` are refused, because the gateway sets them. |
+| `models[].targets[].params` | — | Request fields sent to this target only, e.g. `{ "max_tokens": 8192 }`. They fill in what the client left out: a field the client sends, even as `null`, wins. `max_tokens` and `max_completion_tokens` count as one field. `model`, `messages`, `stream` and `stream_options` are refused, because the gateway sets them. |
 
 ## Hiding the upstream
 
@@ -172,17 +172,18 @@ beside it, and the client gets the answer of the first to begin:
   not cooling down, has no open breaker and has a free slot. There is at most one per
   request. It counts toward `retry.max_attempts` and spends a token of the retry budget,
   so hedging cannot double the load when a provider slows down under heavy traffic.
-- **The slow target is not cut off when it loses.** It goes on, unseen, until its first
-  event or its whole non-streaming answer, within its own timeouts. That is how its circuit
-  breaker tells a slow model from one that never answers. A second target that loses is
-  cancelled.
+- **The slow target is not cut off when it loses.** It goes on, unseen, within its own
+  timeouts: until its whole non-streaming answer, or until a stream sends text, a tool call
+  or, after an empty first event, one more event. That is how its circuit breaker tells a
+  slow model from one that never answers. A second target that loses is cancelled.
 - **It costs more.** Both providers may charge for the request and count it toward a daily
   limit. The tokens of the one that lost are in no metric, so `modelmesh_tokens_total` and
   the estimated cost are too low with hedging.
 
 ## Startup warnings
 
-At startup, and with `-check`, ModelMesh warns about settings that are valid but
-probably mistakes: a `hedge_after` with no second target to ask; under `cheapest`, a target with an unknown price next to priced ones,
-a model where no target has a known price, or two models of one provider that share only
-the provider's price; under `best`, a model where no target has a `quality`.
+At startup, and with `-check`, ModelMesh warns about settings that are valid but probably
+mistakes: a `hedge_after` with no second target to ask; under `cheapest`, a target with an
+unknown price next to priced ones, a model where no target has a known price, or two
+models of one provider that share only the provider's price; under `best`, a model where
+no target has a `quality`.
