@@ -192,7 +192,11 @@ type Model struct {
 	// RequestGoals are goals a client may ask for by name: each one adds
 	// the model name GoalName(Name, goal).
 	RequestGoals []string `json:"request_goals,omitempty"`
-	Targets      []Target `json:"targets"`
+	// HedgeAfter is how long a target may take to begin its answer before
+	// one more target is asked beside it; the first to answer is used. 0
+	// (the default) never asks two.
+	HedgeAfter Duration `json:"hedge_after,omitempty"`
+	Targets    []Target `json:"targets"`
 }
 
 // Target is one upstream (provider, model) pair.
@@ -631,6 +635,9 @@ func (c *Config) Validate() error {
 		if withQuality > 0 && withQuality < len(m.Targets) {
 			add("%s: quality is set on %d of %d targets; set it on every target or on none", where, withQuality, len(m.Targets))
 		}
+		if m.HedgeAfter < 0 {
+			add("%s.hedge_after: must not be negative", where)
+		}
 		if m.Goal != "" && !validGoal(m.Goal) {
 			add("%s.goal: must be fastest, cheapest, or best (got %q)", where, m.Goal)
 		}
@@ -661,12 +668,33 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// hedgeWarning says why hedge_after can have no effect on m, or "".
+func (c *Config) hedgeWarning(m Model) string {
+	if m.HedgeAfter <= 0 {
+		return ""
+	}
+	distinct := map[[2]string]bool{}
+	for _, t := range m.Targets {
+		distinct[[2]string{t.Provider, t.Model}] = true
+	}
+	switch {
+	case len(distinct) < 2:
+		return "there is no second target to ask"
+	case c.Retry.MaxAttempts < 2:
+		return "retry.max_attempts allows one attempt only"
+	}
+	return ""
+}
+
 // Warnings lists settings that are valid but probably not what was meant.
 // Prices only matter to models that can be routed by GoalCheapest, and
 // quality only to those that can be routed by GoalBest.
 func (c *Config) Warnings() []string {
 	var out []string
 	for _, m := range c.Models {
+		if why := c.hedgeWarning(m); why != "" {
+			out = append(out, fmt.Sprintf("model %q: hedge_after has no effect: %s", m.Name, why))
+		}
 		goals := map[string]bool{m.Goal: true}
 		for _, g := range m.RequestGoals {
 			goals[g] = true

@@ -129,3 +129,27 @@ func TestWarnings(t *testing.T) {
 		t.Errorf("a model without the cheapest goal got a price warning:\n%s", got)
 	}
 }
+
+func TestHedgeAfter(t *testing.T) {
+	two := `"targets": [{"provider": "local", "model": "x"}, {"provider": "cloud", "model": "y"}]}`
+	if _, err := parseNoAuth(t, twoProviders, `{"name": "m", "hedge_after": "-1s", `+two); err == nil ||
+		!strings.Contains(err.Error(), "models[0].hedge_after: must not be negative") {
+		t.Fatalf("negative hedge_after: err = %v", err)
+	}
+	cfg, err := parseNoAuth(t, twoProviders, `{"name": "fine", "hedge_after": "3s", `+two+`,
+		{"name": "alone", "hedge_after": "3s", "targets": [{"provider": "local", "model": "x"}]},
+		{"name": "twice", "hedge_after": "3s", "targets": [{"provider": "local", "model": "x"}, {"provider": "local", "model": "x"}]},
+		{"name": "off", "hedge_after": "0s", "targets": [{"provider": "local", "model": "x"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `model "alone": hedge_after has no effect: there is no second target to ask
+model "twice": hedge_after has no effect: there is no second target to ask`
+	if got := strings.Join(cfg.Warnings(), "\n"); got != want {
+		t.Fatalf("warnings:\n%s\nwant:\n%s", got, want)
+	}
+	cfg.Retry.MaxAttempts = 1
+	if got := cfg.Warnings(); len(got) != 3 || !strings.Contains(got[0], "retry.max_attempts allows one attempt only") {
+		t.Fatalf("with one attempt: warnings = %q", got)
+	}
+}

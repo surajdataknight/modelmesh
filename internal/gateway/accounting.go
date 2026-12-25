@@ -86,6 +86,9 @@ func (g *Gateway) finish(st *reqState) {
 	if st.retries > 0 || st.failovers > 0 {
 		attrs = append(attrs, slog.Int("retries", st.retries), slog.Int("failovers", st.failovers))
 	}
+	if st.hedges > 0 {
+		attrs = append(attrs, slog.Int("hedges", st.hedges))
+	}
 	if st.errCode != "" {
 		attrs = append(attrs, slog.String("error_code", st.errCode))
 	}

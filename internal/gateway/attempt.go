@@ -15,7 +15,9 @@ import (
 // answer that came back. open asks the target and touches nothing of the
 // client's; send gives the answer to the client; close frees the rest.
 type attemptState struct {
+	racer
 	st       *reqState
+	i        int // the target's place in the request's list
 	t        target
 	tk       resilience.Ticket       // this attempt's breaker ticket
 	ctx      context.Context         // the client's request
@@ -34,24 +36,28 @@ type attemptState struct {
 // attempt performs one upstream call and gives the answer to the client. It
 // returns nil once something has been sent to the client, however that ended;
 // otherwise it returns the failure, which the caller may retry.
-func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket) *failure {
-	a := &attemptState{st: st, t: t, tk: tk, ctx: ctx}
-	a.actx, a.cancel = context.WithCancelCause(ctx)
+func (g *Gateway) attempt(w http.ResponseWriter, rc *http.ResponseController, a *attemptState) *failure {
+	a.actx, a.cancel = context.WithCancelCause(a.ctx)
 	defer g.close(a)
 	if f := g.open(a); f != nil {
 		return f
 	}
-	if st.req.Stream {
+	g.send(w, rc, a)
+	return nil
+}
+
+// send gives an opened attempt's answer to the client.
+func (g *Gateway) send(w http.ResponseWriter, rc *http.ResponseController, a *attemptState) {
+	if a.st.req.Stream {
 		g.sendStream(w, rc, a)
 	} else {
 		g.sendPlain(w, rc, a)
 	}
-	return nil
 }
 
 // open sends the request to the target and reads the answer up to where it
-// can be given to the client: the first event of a stream, or a whole plain
-// answer. Nothing is sent to the client, so any failure may be retried
+// can be given to the client: the first event of a stream (in a race, the
+// first text), or a whole plain answer. Nothing is sent to the client, so any failure may be retried
 // elsewhere; it is recorded here, in metrics and on the breaker.
 func (g *Gateway) open(a *attemptState) *failure {
 	stream, t := a.st.req.Stream, a.t
@@ -95,6 +101,13 @@ func (g *Gateway) close(a *attemptState) {
 	}
 	if a.stop != nil {
 		a.stop()
+	}
+	if a.end != nil {
+		a.detach()
+		a.end(nil)
+	}
+	if a.unlink != nil {
+		a.unlink()
 	}
 	a.t.p.Sem.Release()
 }
@@ -178,6 +191,10 @@ func (g *Gateway) readFirstEvent(a *attemptState) *failure {
 	a.data, a.info = first, info
 	a.wd.commit()
 	g.answered(a, 1)
+	a.began.Store(true)
+	if a.race.Load() == raceOn {
+		return g.hold(a)
+	}
 	return nil
 }
 

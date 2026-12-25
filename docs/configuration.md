@@ -70,6 +70,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `models[].name` | required | Public alias that clients send as `model` |
 | `models[].goal` | — | `fastest`, `cheapest`, or `best`: rank the targets for each request ([Routing goals](#routing-goals)). Without it the targets are tried in the order listed. |
 | `models[].request_goals` | — | Goals a client may ask for by name: each one adds the model `<name>:<goal>`, listed by `/v1/models` |
+| `models[].hedge_after` | `"0s"` | How long a target may take to begin its answer before a second one is asked beside it ([Hedging](#hedging)). 0 never asks two. |
 | `models[].targets[]` | required | `{ "provider": …, "model": … }`. Without a goal the first is preferred and the rest are failover. |
 | `models[].targets[].price_per_1k_prompt`, `price_per_1k_completion` | the provider's | This target's own price, for a provider that serves models at different prices |
 | `models[].targets[].quality` | — | A whole number, higher is better, that ranks targets for `best`. Set it on every target of a model or on none. |
@@ -149,7 +150,38 @@ Clients send `chat` for the cheapest target, and `chat:fastest` or `chat:best` f
 others. Metrics count all three under `chat`; the access log adds a `goal` field. A goal
 that is not listed is not a model name (404).
 
+## Hedging
+
+With `hedge_after` on a model, a target that is slow to begin its answer gets a second one
+beside it, and the client gets the answer of the first to begin:
+
+```json
+{ "name": "chat", "hedge_after": "3s", "targets": [
+    { "provider": "hosted", "model": "large-model" },
+    { "provider": "hosted", "model": "small-model" } ] }
+```
+
+- **One answer.** The winner gives the whole answer; nothing of the other one is sent.
+- **A stream begins with its first text or tool call.** Many models send an empty event at
+  once and the text much later, so events before the text are held back until a target has
+  begun or no second one can win any more. That includes a reasoning model's thoughts.
+- **A non-streaming answer begins when all of it is there.** Set `hedge_after` above the
+  time a normal answer takes, or most requests go to two targets.
+- **The second target** is the next in the request's order that has not been asked yet, is
+  not cooling down, has no open breaker and has a free slot. There is at most one per
+  request. It counts toward `retry.max_attempts` and spends a token of the retry budget,
+  so hedging cannot double the load when a provider slows down under heavy traffic.
+- **The slow target is not cut off when it loses.** It goes on, unseen, until its first
+  event or its whole non-streaming answer, within its own timeouts. That is how its circuit
+  breaker tells a slow model from one that never answers. A second target that loses is
+  cancelled.
+- **It costs more.** Both providers may charge for the request and count it toward a daily
+  limit. The tokens of the one that lost are in no metric, so `modelmesh_tokens_total` and
+  the estimated cost are too low with hedging.
+
+## Startup warnings
+
 At startup, and with `-check`, ModelMesh warns about settings that are valid but
-probably mistakes: under `cheapest`, a target with an unknown price next to priced ones,
+probably mistakes: a `hedge_after` with no second target to ask; under `cheapest`, a target with an unknown price next to priced ones,
 a model where no target has a known price, or two models of one provider that share only
 the provider's price; under `best`, a model where no target has a `quality`.

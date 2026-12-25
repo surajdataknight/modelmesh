@@ -160,6 +160,8 @@ described in [docs/configuration.md](docs/configuration.md).
     client left out.
   - Failover to a target not yet tried is immediate, also when it is another model on a
     provider already tried.
+  - With `hedge_after`, a target that is slow to begin its answer gets a second one beside
+    it, and the first to begin answers alone ([Hedging](docs/configuration.md#hedging)).
   - Retrying a target that already failed waits a full-jitter backoff and is limited by
     a retry budget, so a failing provider can't set off a retry storm.
 - **Reliability:**
@@ -221,7 +223,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 153 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
+- **Size:** 168 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real HTTP
   servers over loopback: `mockllm`, or a small handler where a test needs an answer the
@@ -232,8 +234,8 @@ flowchart LR
   development was checked to *fail* against the buggy code.
 - **Coverage:** pre- and post-commit faults (stall, cut, malformed JSON, provider error
   event, hang), a provider connection that dies silently, 429 cooldown and daily limits,
-  breaker open, half-open and close, retry budget, routing goals and a silent target tried
-  last, client disconnect, slow consumer, slow upload, overload, graceful shutdown and
+  breaker open, half-open and close, retry budget, hedging, routing goals and a silent
+  target tried last, client disconnect, slow consumer, slow upload, overload, graceful shutdown and
   grace expiry, streams longer than every server timeout, connection reuse, tool calls
   (plain, streamed and after a failover), goroutine leaks, and header hygiene (provider
   keys are sent upstream and client keys never are).

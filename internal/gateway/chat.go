@@ -43,6 +43,7 @@ type reqState struct {
 	attempts      int
 	retries       int
 	failovers     int
+	hedges        int // second targets asked beside a slow one, at most 1
 	provider      *provider.Provider
 	upstreamModel string
 	price         config.Price // of the target that answered
@@ -144,6 +145,55 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 	g.route(ctx, w, rc, st)
 }
 
+// walk is one request's way through its targets.
+type walk struct {
+	ctx     context.Context // the client's request
+	st      *reqState
+	targets []target
+	tried   []target // targets asked, in order
+	round   int      // rounds begun over the whole list, from 1
+	places  []place  // one for each target
+}
+
+// place is what a walk knows about one target.
+type place struct {
+	spent bool // not to be asked again
+	asked int  // the last round that asked it
+}
+
+// newAttempt records and prepares an attempt on target i, admitted by take.
+func (wk *walk) newAttempt(i int, tk resilience.Ticket) *attemptState {
+	t := wk.targets[i]
+	wk.tried = append(wk.tried, t)
+	wk.places[i].asked = wk.round
+	wk.st.attempts++
+	return &attemptState{st: wk.st, i: i, t: t, tk: tk, ctx: wk.ctx}
+}
+
+// take admits one attempt to a target: it takes a breaker ticket and one of
+// the provider's slots. If the target cannot be asked now, skip says why, and
+// wait how long a cooldown still lasts.
+func (g *Gateway) take(t target) (tk resilience.Ticket, wait time.Duration, skip string) {
+	if wait = t.cd.Remaining(); wait > 0 {
+		skip = "cooldown"
+	} else if tk, ok := t.br.Allow(); !ok {
+		skip = "breaker_open"
+	} else if !t.p.Sem.TryAcquire() {
+		t.br.Done(tk, resilience.Ignore)
+		skip = "saturated"
+	} else {
+		return tk, 0, ""
+	}
+	g.m.skips.With(t.p.Name, skip).Inc()
+	return tk, wait, skip
+}
+
+// giveBack undoes take for an attempt that is not made after all.
+func (g *Gateway) giveBack(t target, tk resilience.Ticket) {
+	t.p.Sem.Release()
+	t.br.Done(tk, resilience.Ignore)
+}
+
 // route walks the target list until an attempt commits a response or the
 // request runs out of attempts, budget, or time. Rules:
 //   - a target is skipped (no attempt) while in 429 cooldown, while its
@@ -155,18 +205,20 @@ func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
 //     retry-budget token and waits a full-jitter backoff;
 //   - a target that answered 401, 402, 403 or 404 is not tried again for
 //     this request: the same call would get the same answer;
+//   - with hedge_after, a target that is slow gets one more beside it, once
+//     per request (see race);
 //   - nothing is retried once a byte has been sent to the client.
 func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState) {
 	var last *failure
-	var tried []target
 	var minCooldown time.Duration
 	skippedCooldown, skippedOther := 0, 0
 	maxAttempts := g.cfg.Retry.MaxAttempts
 	targets := g.order(st)
-	spent := make([]bool, len(targets)) // targets not to try again
+	wk := &walk{ctx: ctx, st: st, targets: targets, places: make([]place, len(targets))}
 
 	for st.attempts < maxAttempts {
 		progressed := false
+		wk.round++
 		for i, t := range targets {
 			if st.attempts >= maxAttempts {
 				break
@@ -175,39 +227,29 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 				g.writeFailure(w, rc, st, g.contextFailure(ctx, ctx))
 				return
 			}
-			if spent[i] {
-				continue
+			if pl := wk.places[i]; pl.spent || pl.asked == wk.round {
+				continue // the second case: asked beside a slow one
 			}
-			p := t.p
-			if rem := t.cd.Remaining(); rem > 0 {
-				g.m.skips.With(p.Name, "cooldown").Inc()
+			tk, wait, skip := g.take(t)
+			if skip == "cooldown" {
 				skippedCooldown++
-				if minCooldown == 0 || rem < minCooldown {
-					minCooldown = rem
+				if minCooldown == 0 || wait < minCooldown {
+					minCooldown = wait
 				}
 				continue
 			}
-			tk, ok := t.br.Allow()
-			if !ok {
-				g.m.skips.With(p.Name, "breaker_open").Inc()
-				skippedOther++
-				continue
-			}
-			if !p.Sem.TryAcquire() {
-				t.br.Done(tk, resilience.Ignore)
-				g.m.skips.With(p.Name, "saturated").Inc()
+			if skip != "" {
 				skippedOther++
 				continue
 			}
 			if st.attempts > 0 {
-				if wasTried(tried, t) {
+				if wasTried(wk.tried, t) {
 					// A retry against a target that already failed this
 					// request: this is what multiplies load on a struggling
 					// provider, so it is paid for from the retry budget and
 					// delayed by a jittered backoff.
 					if !g.budget.TryWithdraw() {
-						p.Sem.Release()
-						t.br.Done(tk, resilience.Ignore)
+						g.giveBack(t, tk)
 						g.m.budgetExhausted.Inc()
 						g.writeFailure(w, rc, st, last)
 						return
@@ -215,8 +257,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 					st.retries++
 					g.m.retries.With(st.route.name).Inc()
 					if !sleepCtx(ctx, resilience.Backoff(st.retries, g.cfg.Retry.BaseBackoff.D(), g.cfg.Retry.MaxBackoff.D())) {
-						p.Sem.Release()
-						t.br.Done(tk, resilience.Ignore)
+						g.giveBack(t, tk)
 						g.writeFailure(w, rc, st, g.contextFailure(ctx, ctx))
 						return
 					}
@@ -229,20 +270,24 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 					g.m.failovers.With(st.route.name).Inc()
 				}
 			}
-			tried = append(tried, t)
-			st.attempts++
-			f := g.attempt(ctx, w, rc, st, t, tk)
-			if f == nil {
-				return
-			}
-			last = f
 			progressed = true
-			switch f.next {
-			case endRequest:
-				g.writeFailure(w, rc, st, f)
+			a := wk.newAttempt(i, tk)
+			if st.route.hedge > 0 && st.hedges == 0 {
+				failed, sent := g.race(w, rc, wk, a)
+				if sent {
+					return
+				}
+				last = wk.failed(failed...)
+			} else {
+				f := g.attempt(w, rc, a)
+				if f == nil {
+					return
+				}
+				last = wk.failed(result{a, f})
+			}
+			if last.next == endRequest {
+				g.writeFailure(w, rc, st, last)
 				return
-			case tryElsewhere:
-				spent[i] = true
 			}
 		}
 		if !progressed {
@@ -264,6 +309,21 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 		last = limitFailure(last, targets)
 	}
 	g.writeFailure(w, rc, st, last)
+}
+
+// failed notes the targets not to ask again and returns the failure that
+// decides what comes next: the last one, unless one of them ends the request.
+func (wk *walk) failed(rs ...result) *failure {
+	last := rs[len(rs)-1].f
+	for _, r := range rs {
+		switch r.f.next {
+		case endRequest:
+			return r.f
+		case tryElsewhere:
+			wk.places[r.a.i].spent = true
+		}
+	}
+	return last
 }
 
 // sendPlain gives a whole non-streaming answer to the client.

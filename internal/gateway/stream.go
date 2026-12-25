@@ -40,7 +40,7 @@ const drainTimeout = 100 * time.Millisecond
 // slows reading from the provider through TCP flow control, and memory per
 // stream stays bounded by one event.
 func (g *Gateway) sendStream(w http.ResponseWriter, rc *http.ResponseController, a *attemptState) {
-	st, t, rd, wd := a.st, a.t, a.rd, a.wd
+	st, t := a.st, a.t
 	// The provider has started a valid response: count it as healthy now,
 	// not when the stream ends. Recording successes only at stream end while
 	// failures are recorded instantly makes a consecutive-failure breaker
@@ -72,7 +72,7 @@ func (g *Gateway) sendStream(w http.ResponseWriter, rc *http.ResponseController,
 				break
 			}
 		}
-		if st.ttfb == 0 || !rd.EventBuffered() {
+		if st.ttfb == 0 || !a.nextIsHere() {
 			// Coalesce flushes: when another complete upstream event is
 			// already buffered, write it first and flush once.
 			if err := cw.flush(); err != nil {
@@ -84,11 +84,7 @@ func (g *Gateway) sendStream(w http.ResponseWriter, rc *http.ResponseController,
 			}
 		}
 
-		// The idle window covers only waits on the provider: time spent
-		// writing to a slow client must not count against it.
-		wd.kick()
-		ev, err = rd.Next()
-		wd.stop()
+		ev, err = a.next()
 		if err != nil {
 			result, outcome = g.postCommitFailure(a, cw, err)
 			break

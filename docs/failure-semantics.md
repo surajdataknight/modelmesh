@@ -62,6 +62,22 @@ A 429 that names no limit is treated as a short one. When a provider names a dai
 but asks for a short wait, the model is asked again after that wait. Cooldowns are kept in
 memory, so a restarted gateway asks a used up model once more.
 
+### Hedging
+
+With [`hedge_after`](configuration.md#hedging), a second target is asked beside one that is
+slow. Everything in this table happens before the commit point.
+
+| Event | Behavior | Breaker | Test |
+|---|---|---|---|
+| No text or tool call after `hedge_after` | The next target that can be asked is asked too; the first to begin its answer gives all of it | — | `TestHedgeAnswersFromTheFasterTarget`, `TestHedgeWaitsForTextNotTheFirstEvent`, `TestToolCallBeginsAnAnswer`, `TestHeldEventsAreNotLost` |
+| No other target can be asked, `max_attempts` is reached, or the retry budget is empty | The slow target goes on alone | — | `TestHedgeSkipsTargetsThatCannotAnswer`, `TestHedgesSpendTheRetryBudget` |
+| One of the two fails, also with a 400 | The other one goes on alone | as in the table above | `TestHedgeWithAFailingTarget` |
+| Both fail | The walk goes on with the targets not asked yet; a 400 from either ends the request | as in the table above | `TestHedgeWithAFailingTarget` |
+| The target asked first loses | It goes on, unseen, until its first event (streams) or whole answer, within its own timeouts | success or failure, by how it ends | `TestHungTargetStillOpensItsBreaker`, `TestUnusedAnswerCountsOnTheBreaker` |
+| The target asked second loses | Cancelled | ignored | `TestHeldEventsAreNotLost` |
+| The client leaves, or `timeouts.request` ends | Both are cancelled | ignored | `TestClientGoneDuringARace`, `TestRequestDeadlineDuringARace` |
+| SIGTERM | Targets that go on unseen are cancelled at once | ignored | `TestShutdownEndsUnseenAttempts` |
+
 ## Upstream failures after the commit point (streams)
 
 The client receives one final event, then the stream closes **without** `data: [DONE]`:

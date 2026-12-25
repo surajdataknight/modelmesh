@@ -208,6 +208,7 @@ func (r *ChatRequest) UpstreamBody(upstreamModel string, params map[string]json.
 type ChunkInfo struct {
 	Valid      bool   // payload is a valid, non-empty JSON object
 	HasContent bool   // carries a non-empty content string
+	HasTool    bool   // carries a tool call, or a part of one
 	TextBytes  int    // answer text in bytes: "content" strings, else tool-call "arguments"
 	UsageOnly  bool   // the final usage chunk with no choices
 	Usage      *Usage // non-nil when the chunk reports usage
@@ -242,6 +243,7 @@ func InspectChunk(p []byte) ChunkInfo {
 	for _, ch := range c.Choices {
 		for _, m := range []message{ch.Delta, ch.Message} {
 			info.TextBytes += len(m.Content)
+			info.HasTool = info.HasTool || len(m.ToolCalls) > 0
 			for _, tc := range m.ToolCalls {
 				args += len(tc.Function.Arguments)
 			}

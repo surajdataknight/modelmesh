@@ -111,6 +111,7 @@ func (s *Server) Listen() (public, admin net.Listener, err error) {
 //     moment to write it before connections are closed.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.g.SetReady(false)
+	s.g.endUnseen() // no client waits for these
 	if d := s.g.cfg.Timeouts.ShutdownDelay.D(); d > 0 {
 		t := time.NewTimer(d)
 		select {

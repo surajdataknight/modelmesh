@@ -16,6 +16,7 @@ type gwMetrics struct {
 	skips              *metrics.CounterVec   // provider, reason
 	retries            *metrics.CounterVec   // model
 	failovers          *metrics.CounterVec   // model
+	hedges             *metrics.CounterVec   // model
 	budgetExhausted    *metrics.Counter
 	shed               *metrics.CounterVec // reason
 	authFailures       *metrics.Counter
@@ -46,6 +47,8 @@ func newMetrics(r *metrics.Registry, g *Gateway) *gwMetrics {
 			"Repeat attempts against a target (provider and model) already tried for the same request.", "model"),
 		failovers: r.NewCounterVec("modelmesh_failovers_total",
 			"Attempts moved to a different target (provider and model) after a failure.", "model"),
+		hedges: r.NewCounterVec("modelmesh_hedges_total",
+			"Second targets asked beside one that was slow to answer.", "model"),
 		shed: r.NewCounterVec("modelmesh_load_shed_total",
 			"Requests rejected before routing, by reason.", "reason"),
 		tokens: r.NewCounterVec("modelmesh_tokens_total",
@@ -56,7 +59,7 @@ func newMetrics(r *metrics.Registry, g *Gateway) *gwMetrics {
 			"Circuit breaker transitions by provider, model, and new state.", "provider", "model", "to"),
 	}
 	m.budgetExhausted = r.NewCounterVec("modelmesh_retry_budget_exhausted_total",
-		"Retries denied because the retry budget was empty.").With()
+		"Retries and hedges denied because the retry budget was empty.").With()
 	m.authFailures = r.NewCounterVec("modelmesh_auth_failures_total",
 		"Requests rejected for missing or invalid API keys.").With()
 	m.inflight = r.NewGaugeVec("modelmesh_inflight_requests",

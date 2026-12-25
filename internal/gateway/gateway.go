@@ -35,6 +35,7 @@ var (
 	errAttemptTimeout    = errors.New("upstream attempt timed out")
 	errFirstTokenTimeout = errors.New("upstream first-token timeout")
 	errIdleTimeout       = errors.New("upstream idle timeout")
+	errNotNeeded         = errors.New("another target answered first")
 )
 
 // Gateway holds configuration, providers, routes, and shared limiters.
@@ -55,13 +56,19 @@ type Gateway struct {
 	active    sync.WaitGroup
 	recent    recentRequests
 	now       func() time.Time
+
+	// unseen ends at shutdown, and with it the attempts that go on after
+	// their request was answered by another target.
+	unseen    context.Context
+	endUnseen context.CancelFunc
 }
 
 type route struct {
 	name    string // the model alias, also for a goal name (metrics, logs)
 	goal    string // "" = list order
 	targets []target
-	answer  *answerLen // shared by an alias and its goal names
+	hedge   time.Duration // hedge_after, 0 = never ask two targets at once
+	answer  *answerLen    // shared by an alias and its goal names
 }
 
 type target struct {
@@ -111,6 +118,7 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 		budget: resilience.NewRetryBudget(cfg.Retry.BudgetRatio, cfg.Retry.BudgetMinPerSecond, nil),
 		now:    time.Now,
 	}
+	g.unseen, g.endUnseen = context.WithCancel(context.Background())
 	g.m = newMetrics(reg, g)
 
 	byName := map[string]*provider.Provider{}
@@ -147,7 +155,7 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 		}
 		answer := &answerLen{}
 		add := func(name, goal string) {
-			g.routes[name] = &route{name: mc.Name, goal: goal, targets: targets, answer: answer}
+			g.routes[name] = &route{name: mc.Name, goal: goal, targets: targets, hedge: mc.HedgeAfter.D(), answer: answer}
 			g.models = append(g.models, name)
 		}
 		add(mc.Name, mc.Goal)

@@ -76,7 +76,7 @@ They fill in what the client left out and never replace a field it sent.
 | `X-Request-Id` | The client's value, if it is a valid ID of up to 64 characters (`[A-Za-z0-9._-]`); otherwise generated. Forwarded upstream. |
 | `X-ModelMesh-Provider` | The provider that served the response (not sent with `hide_upstream`) |
 | `X-ModelMesh-Upstream-Model` | The upstream model name used (not sent with `hide_upstream`) |
-| `X-ModelMesh-Attempts` | Upstream attempts made, including failed ones (successful answers only) |
+| `X-ModelMesh-Attempts` | Upstream attempts made, including failed ones and a second target asked by [`hedge_after`](configuration.md#hedging) (successful answers only) |
 | `Retry-After` | On 429 responses, and on 503 `gateway_overloaded` and `no_available_provider` |
 
 ## Errors

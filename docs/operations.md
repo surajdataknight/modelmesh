@@ -61,10 +61,11 @@ configuration or fixed enums, so cardinality is bounded.
 | `modelmesh_requests_total` | counter | `model`, `outcome` (`success`, `bad_request`, `model_not_found`, `rate_limited`, `overloaded`, `upstream_client_error`, `upstream_error`, `upstream_rate_limited`, `timeout`, `interrupted`, `client_closed`, `slow_client`, `shutdown`) |
 | `modelmesh_request_duration_seconds` | histogram | `model`, `stream` |
 | `modelmesh_time_to_first_byte_seconds` | histogram | `model` (TTFT, as seen by the client, for streams) |
-| `modelmesh_upstream_attempts_total` | counter | `provider`, `result` |
+| `modelmesh_upstream_attempts_total` | counter | `provider`, `result` (`unused`: another target answered first) |
 | `modelmesh_upstream_first_event_seconds` | histogram | `provider` |
 | `modelmesh_provider_skips_total` | counter | `provider`, `reason` (`cooldown`, `breaker_open`, `saturated`) |
 | `modelmesh_failovers_total`, `modelmesh_retries_total` | counter | `model` |
+| `modelmesh_hedges_total` | counter | `model` (second targets asked by `hedge_after`) |
 | `modelmesh_retry_budget_exhausted_total` | counter | — |
 | `modelmesh_retry_budget_tokens` | gauge | — |
 | `modelmesh_load_shed_total` | counter | `reason` (`concurrency`, `key_rate_limit`) |
@@ -93,7 +94,8 @@ At `info`, ModelMesh writes one JSON line per request to stdout:
 ```
 
 Prompts, completions, and key values are never logged; the `key` field is the key's
-configured name. A request to a model with a goal also has a `goal` field. Breaker
+configured name. A request to a model with a goal also has a `goal` field, and one that
+asked a second target because the first was slow has `hedges`. Breaker
 transitions are logged with `provider` and `model`, at `warn` when a breaker opens and
 at `info` when it closes.
 Rejected provider credentials (401/403) and a provider account or key that is out of

@@ -66,6 +66,9 @@ var (
 	kindShutdown       = failKind{"shutdown", endRequest, resilience.Ignore, http.StatusServiceUnavailable, api.TypeOverloaded, "gateway_shutdown", outShutdown}
 	kindRequestTimeout = failKind{"request_timeout", endRequest, resilience.Ignore, http.StatusGatewayTimeout, api.TypeTimeout, "request_timeout", outTimeout}
 	kindClientClosed   = failKind{"client_closed", endRequest, resilience.Ignore, 0, "", "", outClientClosed}
+
+	// Another target answered first, so this attempt was cancelled.
+	kindUnused = failKind{"unused", endRequest, resilience.Ignore, 0, "", "", ""}
 )
 
 // failure describes why an attempt (or the request) did not succeed.
@@ -139,6 +142,8 @@ func (g *Gateway) contextFailure(ctx, actx context.Context) *failure {
 		return newFailure(kindIdle, "upstream stream stalled")
 	case errors.Is(cause, errAttemptTimeout):
 		return newFailure(kindAttemptTimeout, "upstream did not respond within the attempt timeout")
+	case errors.Is(cause, errNotNeeded):
+		return newFailure(kindUnused, "")
 	}
 	return nil
 }
