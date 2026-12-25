@@ -81,7 +81,8 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 
 With `hide_upstream: true`:
 
-- the `X-ModelMesh-Provider` and `X-ModelMesh-Upstream-Model` headers are not sent;
+- the `X-ModelMesh-Provider`, `X-ModelMesh-Upstream-Model` and `X-ModelMesh-Moves` headers
+  are not sent;
 - the answer's `model` is the alias the client sent;
 - a provider's 4xx body or in-stream error event is replaced by the gateway's own error
   (same status).

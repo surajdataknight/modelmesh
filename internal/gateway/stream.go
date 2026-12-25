@@ -52,7 +52,7 @@ func (g *Gateway) sendStream(w http.ResponseWriter, rc *http.ResponseController,
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
-	g.setRoutingHeaders(h, st)
+	g.setRoutingHeaders(h, a)
 	w.WriteHeader(http.StatusOK)
 	g.m.streams.Add(1)
 	defer g.m.streams.Add(-1)

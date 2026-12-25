@@ -56,7 +56,7 @@ func (g *Gateway) race(w http.ResponseWriter, rc *http.ResponseController, wk *w
 	for {
 		select {
 		case <-timer.C:
-			if second = g.second(wk); second != nil {
+			if second = g.second(wk, a); second != nil {
 				ask(second)
 			} else {
 				a.race.Store(raceNone)
@@ -92,28 +92,32 @@ func (g *Gateway) race(w http.ResponseWriter, rc *http.ResponseController, wk *w
 // has not asked yet and that can take a request now. nil if there is none, or
 // if the attempts or the retry budget do not allow it: each second target
 // spends one token, so that hedging cannot double the load on slow providers.
-func (g *Gateway) second(wk *walk) *attemptState {
+func (g *Gateway) second(wk *walk, slow *attemptState) *attemptState {
 	st := wk.st
 	if st.attempts >= g.cfg.Retry.MaxAttempts || wk.ctx.Err() != nil {
 		return nil
 	}
+	moves := len(st.moves)
+	wk.passOver(slow.i, moveSlow)
 	for i, t := range wk.targets {
 		if wk.places[i].spent || wasTried(wk.tried, t) {
 			continue
 		}
 		tk, _, skip := g.take(t)
 		if skip != "" {
+			wk.passOver(i, skipMove(t, skip))
 			continue
 		}
 		if !g.budget.TryWithdraw() {
 			g.giveBack(t, tk)
 			g.m.budgetExhausted.Inc()
-			return nil
+			break
 		}
 		st.hedges++
 		g.m.hedges.With(st.route.name).Inc()
 		return wk.newAttempt(i, tk)
 	}
+	st.moves = st.moves[:moves] // the slow one goes on alone: no move after all
 	return nil
 }
 

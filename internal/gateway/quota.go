@@ -93,6 +93,9 @@ func (g *Gateway) rateLimited(a *attemptState) *failure {
 	}
 	a.t.cd.Start(d)
 	f := newFailure(kindRateLimited, "upstream provider rate limited the request")
+	if daily {
+		f.move = moveUsedUp
+	}
 	f.retryAfter = min(d, retry.MaxCooldown.D())
 	return f
 }

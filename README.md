@@ -183,6 +183,9 @@ described in [docs/configuration.md](docs/configuration.md).
 - **Accounting:** usage is always requested upstream for streams, and the extra usage
   chunk is stripped unless the client asked for it. Estimates are labelled as
   estimates. An optional price table gives a cost estimate.
+- **Switch reasons:** a response header names each model that was passed over and why
+  (`busy`, `slow`, `full`, `used up`, `resting`, `failed`;
+  [docs/api.md](docs/api.md#why-another-model-answered)).
 - **Observability:** a JSON access log with no prompts or keys, Prometheus metrics,
   pprof, provider and request status endpoints, and a live status page
   ([docs/operations.md](docs/operations.md)).
@@ -223,7 +226,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 168 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
+- **Size:** 172 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real HTTP
   servers over loopback: `mockllm`, or a small handler where a test needs an answer the
@@ -234,8 +237,8 @@ flowchart LR
   development was checked to *fail* against the buggy code.
 - **Coverage:** pre- and post-commit faults (stall, cut, malformed JSON, provider error
   event, hang), a provider connection that dies silently, 429 cooldown and daily limits,
-  breaker open, half-open and close, retry budget, hedging, routing goals and a silent
-  target tried last, client disconnect, slow consumer, slow upload, overload, graceful shutdown and
+  breaker open, half-open and close, retry budget, hedging, switch reasons, routing goals and a
+  silent target tried last, client disconnect, slow consumer, slow upload, overload, graceful shutdown and
   grace expiry, streams longer than every server timeout, connection reuse, tool calls
   (plain, streamed and after a failover), goroutine leaks, and header hygiene (provider
   keys are sent upstream and client keys never are).

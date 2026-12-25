@@ -58,8 +58,8 @@ type Config struct {
 	Providers   []Provider `json:"providers"`
 	Models      []Model    `json:"models"`
 	// HideUpstream keeps clients from being told which provider and upstream
-	// model answered: no X-ModelMesh-Provider and X-ModelMesh-Upstream-Model
-	// headers, the answer's "model" set to the alias, and a provider's 4xx
+	// model answered: no X-ModelMesh-Provider, X-ModelMesh-Upstream-Model and
+	// X-ModelMesh-Moves headers, the answer's "model" set to the alias, and a provider's 4xx
 	// body or error event replaced by the gateway's own error. Logs and
 	// metrics still name them.
 	HideUpstream bool `json:"hide_upstream"`

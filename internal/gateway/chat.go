@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/surajdataknight/modelmesh/internal/api"
@@ -44,6 +45,7 @@ type reqState struct {
 	retries       int
 	failovers     int
 	hedges        int // second targets asked beside a slow one, at most 1
+	moves         []move
 	provider      *provider.Provider
 	upstreamModel string
 	price         config.Price // of the target that answered
@@ -59,6 +61,13 @@ type reqState struct {
 // commit records the target whose answer goes to the client.
 func (st *reqState) commit(t target) {
 	st.committed, st.provider, st.upstreamModel, st.price = true, t.p, t.model, t.price
+}
+
+// move is a target that was passed over, and why.
+type move struct {
+	i      int // its place in the request's list
+	model  string
+	reason string
 }
 
 func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +176,30 @@ func (wk *walk) newAttempt(i int, tk resilience.Ticket) *attemptState {
 	wk.tried = append(wk.tried, t)
 	wk.places[i].asked = wk.round
 	wk.st.attempts++
-	return &attemptState{st: wk.st, i: i, t: t, tk: tk, ctx: wk.ctx}
+	return &attemptState{st: wk.st, i: i, t: t, tk: tk, ctx: wk.ctx, moves: len(wk.st.moves)}
+}
+
+// passOver notes why target i does not answer; the first reason stays.
+func (wk *walk) passOver(i int, reason string) {
+	for _, m := range wk.st.moves {
+		if m.i == i {
+			return
+		}
+	}
+	wk.st.moves = append(wk.st.moves, move{i, wk.targets[i].model, reason})
+}
+
+// skipMove is the reason for a move past a target that take has skipped.
+func skipMove(t target, skip string) string {
+	switch {
+	case skip == "breaker_open":
+		return moveResting
+	case skip == "saturated":
+		return moveBusy
+	case t.daily.Remaining() > 0:
+		return moveUsedUp
+	}
+	return moveFull
 }
 
 // take admits one attempt to a target: it takes a breaker ticket and one of
@@ -231,6 +263,9 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 				continue // the second case: asked beside a slow one
 			}
 			tk, wait, skip := g.take(t)
+			if skip != "" {
+				wk.passOver(i, skipMove(t, skip))
+			}
 			if skip == "cooldown" {
 				skippedCooldown++
 				if minCooldown == 0 || wait < minCooldown {
@@ -316,6 +351,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 func (wk *walk) failed(rs ...result) *failure {
 	last := rs[len(rs)-1].f
 	for _, r := range rs {
+		wk.passOver(r.a.i, r.f.move)
 		switch r.f.next {
 		case endRequest:
 			return r.f
@@ -340,7 +376,7 @@ func (g *Gateway) sendPlain(w http.ResponseWriter, rc *http.ResponseController, 
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Content-Length", strconv.Itoa(len(data)))
-	g.setRoutingHeaders(h, st)
+	g.setRoutingHeaders(h, a)
 	g.armClientWrite(rc)
 	w.WriteHeader(http.StatusOK)
 	st.ttfb = g.now().Sub(st.start)
@@ -358,10 +394,22 @@ func (g *Gateway) armClientWrite(rc *http.ResponseController) {
 	_ = rc.SetWriteDeadline(g.now().Add(g.cfg.Timeouts.ClientWrite.D()))
 }
 
-func (g *Gateway) setRoutingHeaders(h http.Header, st *reqState) {
+// setRoutingHeaders names the target that answers, and those passed over
+// before it was asked: what came later did not lead to it.
+func (g *Gateway) setRoutingHeaders(h http.Header, a *attemptState) {
+	st := a.st
 	if !g.cfg.HideUpstream {
 		h.Set("X-ModelMesh-Provider", st.provider.Name)
 		h.Set("X-ModelMesh-Upstream-Model", st.upstreamModel)
+		var moves []string
+		for _, m := range st.moves[:a.moves] {
+			if m.i != a.i { // it may have failed once and answered when asked again
+				moves = append(moves, m.model+"|"+m.reason)
+			}
+		}
+		if len(moves) > 0 {
+			h.Set("X-ModelMesh-Moves", strings.Join(moves, ", "))
+		}
 	}
 	h.Set("X-ModelMesh-Attempts", strconv.Itoa(st.attempts))
 }

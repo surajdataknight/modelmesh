@@ -76,8 +76,26 @@ They fill in what the client left out and never replace a field it sent.
 | `X-Request-Id` | The client's value, if it is a valid ID of up to 64 characters (`[A-Za-z0-9._-]`); otherwise generated. Forwarded upstream. |
 | `X-ModelMesh-Provider` | The provider that served the response (not sent with `hide_upstream`) |
 | `X-ModelMesh-Upstream-Model` | The upstream model name used (not sent with `hide_upstream`) |
+| `X-ModelMesh-Moves` | The models passed over for this answer and why, in order ([below](#why-another-model-answered)); absent when there are none (not sent with `hide_upstream`; successful answers only) |
 | `X-ModelMesh-Attempts` | Upstream attempts made, including failed ones and a second target asked by [`hedge_after`](configuration.md#hedging) (successful answers only) |
 | `Retry-After` | On 429 responses, and on 503 `gateway_overloaded` and `no_available_provider` |
+
+### Why another model answered
+
+`X-ModelMesh-Moves: large-model|slow, small-model|used up` means that `large-model` was
+too slow and `small-model` was not asked, because its daily limit is used up. Each model is
+listed once, with its first reason:
+
+| Reason | The model |
+|---|---|
+| `busy` | could not be reached, answered with a server error (5xx, 408, or an error inside a 200), or its provider has no free slot (`max_concurrent`) |
+| `slow` | had not begun its answer after `hedge_after`, or ran into `first_token`, `idle` or `attempt` |
+| `full` | is over a rate limit that is not a daily one |
+| `used up` | is over its [daily limit](failure-semantics.md#daily-limits) |
+| `resting` | has an open circuit breaker |
+| `failed` | failed in another way: refused the gateway's key, has no credit left, is unknown to the provider, or sent a broken answer |
+
+A model that failed once and then gave the answer itself is not listed.
 
 ## Errors
 

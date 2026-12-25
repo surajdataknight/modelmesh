@@ -31,44 +31,56 @@ type failKind struct {
 	errType string
 	code    string
 	outcome string // the request outcome in modelmesh_requests_total and the log
+	move    string // why the target was passed over, if another one is asked
 }
 
+// Reasons in the X-ModelMesh-Moves header.
+const (
+	moveBusy    = "busy"    // not reachable, answered with a server error, or no free slot
+	moveSlow    = "slow"    // no answer in time, or slower than hedge_after
+	moveFull    = "full"    // over a rate limit that is not a daily one
+	moveUsedUp  = "used up" // over a daily limit
+	moveResting = "resting" // its circuit breaker is open
+	moveFailed  = "failed"  // refused the gateway's key, lacks the model, or sent a broken answer
+)
+
 // The failure kinds, one per line: result, next step, breaker, then the
-// client's status, error type and code, and the request outcome.
+// client's status, error type and code, the request outcome, and the reason
+// for a move.
 var (
 	// No attempt was made, or none is left.
-	kindAllCoolingDown = failKind{"", endRequest, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "upstream_rate_limited", outUpstreamLimit}
-	kindQuotaUsedUp    = failKind{"", endRequest, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "insufficient_quota", outUpstreamLimit}
-	kindNoTarget       = failKind{"", endRequest, resilience.Ignore, http.StatusServiceUnavailable, api.TypeOverloaded, "no_available_provider", outOverloaded}
-	kindBudgetSpent    = failKind{"", endRequest, resilience.Ignore, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError}
-	kindInternal       = failKind{"internal", endRequest, resilience.Ignore, http.StatusInternalServerError, api.TypeServer, "internal_error", outUpstreamError}
+	kindAllCoolingDown = failKind{"", endRequest, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "upstream_rate_limited", outUpstreamLimit, ""}
+	kindQuotaUsedUp    = failKind{"", endRequest, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "insufficient_quota", outUpstreamLimit, ""}
+	kindNoTarget       = failKind{"", endRequest, resilience.Ignore, http.StatusServiceUnavailable, api.TypeOverloaded, "no_available_provider", outOverloaded, ""}
+	kindBudgetSpent    = failKind{"", endRequest, resilience.Ignore, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError, ""}
+	kindInternal       = failKind{"internal", endRequest, resilience.Ignore, http.StatusInternalServerError, api.TypeServer, "internal_error", outUpstreamError, ""}
 
 	// The upstream could not be reached or answered with an error status.
-	kindConnError   = failKind{"conn_error", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_unreachable", outUpstreamError}
-	kindRateLimited = failKind{"rate_limited", tryAgain, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "upstream_rate_limited", outUpstreamLimit}
-	kindHTTPError   = failKind{"", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError} // result: error_<status>
-	kindAuthError   = failKind{"auth_error", tryElsewhere, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_auth_failed", outUpstreamError}
-	kindNotFound    = failKind{"not_found", tryElsewhere, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_model_not_found", outUpstreamError}
-	kindClientError = failKind{"client_error", endRequest, resilience.Ignore, 0, api.TypeInvalidRequest, "upstream_rejected_request", outUpstreamClient} // status: the upstream's
-	kindOddStatus   = failKind{"unexpected_status", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError}
+	kindConnError   = failKind{"conn_error", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_unreachable", outUpstreamError, moveBusy}
+	kindRateLimited = failKind{"rate_limited", tryAgain, resilience.Ignore, http.StatusTooManyRequests, api.TypeRateLimit, "upstream_rate_limited", outUpstreamLimit, moveFull}
+	kindHTTPError   = failKind{"", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError, moveBusy} // result: error_<status>
+	kindAuthError   = failKind{"auth_error", tryElsewhere, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_auth_failed", outUpstreamError, moveFailed}
+	kindNotFound    = failKind{"not_found", tryElsewhere, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_model_not_found", outUpstreamError, moveFailed}
+	kindClientError = failKind{"client_error", endRequest, resilience.Ignore, 0, api.TypeInvalidRequest, "upstream_rejected_request", outUpstreamClient, ""} // status: the upstream's
+	kindOddStatus   = failKind{"unexpected_status", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError, moveFailed}
 
 	// A success status with a broken answer.
-	kindInterrupted = failKind{"interrupted", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_interrupted", outUpstreamError}
-	kindTooLarge    = failKind{"too_large", endRequest, resilience.Ignore, http.StatusBadGateway, api.TypeUpstream, "upstream_response_too_large", outUpstreamError}
-	kindMalformed   = failKind{"malformed", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_malformed_response", outUpstreamError}
-	kindErrorBody   = failKind{"error_body", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError}
-	kindErrorEvent  = failKind{"error_event", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError}
+	kindInterrupted = failKind{"interrupted", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_interrupted", outUpstreamError, moveBusy}
+	kindTooLarge    = failKind{"too_large", endRequest, resilience.Ignore, http.StatusBadGateway, api.TypeUpstream, "upstream_response_too_large", outUpstreamError, ""}
+	kindMalformed   = failKind{"malformed", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_malformed_response", outUpstreamError, moveFailed}
+	kindErrorBody   = failKind{"error_body", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError, moveBusy}
+	kindErrorEvent  = failKind{"error_event", tryAgain, resilience.Failure, http.StatusBadGateway, api.TypeUpstream, "upstream_error", outUpstreamError, moveBusy}
 
 	// A timeout, or the request ended.
-	kindFirstToken     = failKind{"first_token_timeout", tryAgain, resilience.Failure, http.StatusGatewayTimeout, api.TypeTimeout, "upstream_timeout", outTimeout}
-	kindIdle           = failKind{"idle_timeout", tryAgain, resilience.Failure, http.StatusGatewayTimeout, api.TypeTimeout, "upstream_stalled", outTimeout}
-	kindAttemptTimeout = failKind{"attempt_timeout", tryAgain, resilience.Failure, http.StatusGatewayTimeout, api.TypeTimeout, "upstream_timeout", outTimeout}
-	kindShutdown       = failKind{"shutdown", endRequest, resilience.Ignore, http.StatusServiceUnavailable, api.TypeOverloaded, "gateway_shutdown", outShutdown}
-	kindRequestTimeout = failKind{"request_timeout", endRequest, resilience.Ignore, http.StatusGatewayTimeout, api.TypeTimeout, "request_timeout", outTimeout}
-	kindClientClosed   = failKind{"client_closed", endRequest, resilience.Ignore, 0, "", "", outClientClosed}
+	kindFirstToken     = failKind{"first_token_timeout", tryAgain, resilience.Failure, http.StatusGatewayTimeout, api.TypeTimeout, "upstream_timeout", outTimeout, moveSlow}
+	kindIdle           = failKind{"idle_timeout", tryAgain, resilience.Failure, http.StatusGatewayTimeout, api.TypeTimeout, "upstream_stalled", outTimeout, moveSlow}
+	kindAttemptTimeout = failKind{"attempt_timeout", tryAgain, resilience.Failure, http.StatusGatewayTimeout, api.TypeTimeout, "upstream_timeout", outTimeout, moveSlow}
+	kindShutdown       = failKind{"shutdown", endRequest, resilience.Ignore, http.StatusServiceUnavailable, api.TypeOverloaded, "gateway_shutdown", outShutdown, ""}
+	kindRequestTimeout = failKind{"request_timeout", endRequest, resilience.Ignore, http.StatusGatewayTimeout, api.TypeTimeout, "request_timeout", outTimeout, ""}
+	kindClientClosed   = failKind{"client_closed", endRequest, resilience.Ignore, 0, "", "", outClientClosed, ""}
 
 	// Another target answered first, so this attempt was cancelled.
-	kindUnused = failKind{"unused", endRequest, resilience.Ignore, 0, "", "", ""}
+	kindUnused = failKind{"unused", endRequest, resilience.Ignore, 0, "", "", "", ""}
 )
 
 // failure describes why an attempt (or the request) did not succeed.

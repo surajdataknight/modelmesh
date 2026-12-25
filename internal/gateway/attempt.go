@@ -18,6 +18,7 @@ type attemptState struct {
 	racer
 	st       *reqState
 	i        int // the target's place in the request's list
+	moves    int // how many targets had been passed over when this one was asked
 	t        target
 	tk       resilience.Ticket       // this attempt's breaker ticket
 	ctx      context.Context         // the client's request
