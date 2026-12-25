@@ -54,7 +54,12 @@ func run() error {
 	faultAfter := flag.Int("fault-after", 0, "token index where mid-stream faults trigger (default tokens/2)")
 	maxConc := flag.Int("max-concurrent", 0, "answer 429 beyond this many in-flight requests (0 = unlimited)")
 	seed := flag.Uint64("seed", 1, "random seed for reproducible faults")
+	tlsCert := flag.String("tls-cert", "", "certificate file; with -tls-key, serve HTTPS instead of HTTP")
+	tlsKey := flag.String("tls-key", "", "private key file for -tls-cert")
 	flag.Parse()
+	if (*tlsCert == "") != (*tlsKey == "") {
+		return errors.New("-tls-cert and -tls-key must be given together")
+	}
 
 	p := mock.Profile{
 		TTFT: config.Duration(*ttft), TTFTJitter: config.Duration(*jitter), TokensPerSecond: *tps,
@@ -82,7 +87,13 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	errc := make(chan error, 1)
-	go func() { errc <- hs.ListenAndServe() }()
+	go func() {
+		if *tlsCert != "" {
+			errc <- hs.ListenAndServeTLS(*tlsCert, *tlsKey)
+			return
+		}
+		errc <- hs.ListenAndServe()
+	}()
 	log.Info("mockllm listening", "addr", *listen, "profile", p)
 
 	select {

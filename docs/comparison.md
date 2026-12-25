@@ -243,7 +243,8 @@ measured while the open streams are steady.
 - **Run to run.** CPU per request mostly stays within 10% between rounds of the same test,
   sometimes more (each test's range is in `summary.md`); the same setup measured hours apart
   has differed by about 11%. So only numbers from this one session are compared, and they
-  will not match [benchmarks.md](benchmarks.md) (other machine, other Go version).
+  will not match [benchmarks.md](benchmarks.md) (other Go versions and methods, and mostly
+  another machine).
 - **Another program on the host.** Partway through the fourth round, another program started
   on the Windows host, outside Docker. Of the 46 runs after that, 12 differ by more than 10%
   from the earlier rounds of the same test, in both directions; of the 119 earlier runs, 15

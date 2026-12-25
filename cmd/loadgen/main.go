@@ -35,7 +35,7 @@ type options struct {
 	url, key, model, label string
 	rate                   float64
 	duration, timeout      time.Duration
-	cancelAfter            time.Duration
+	cancelAfter, warmup    time.Duration
 	maxInflight, maxTokens int
 	stream, jsonOut        bool
 }
@@ -59,6 +59,7 @@ func main() {
 	flag.StringVar(&o.label, "label", "", "label for this run in the report")
 	flag.Float64Var(&o.rate, "rate", 50, "requests per second (open loop)")
 	flag.DurationVar(&o.duration, "duration", 10*time.Second, "how long to schedule requests")
+	flag.DurationVar(&o.warmup, "warmup", 0, "send the same load for this long first and leave it out of the report")
 	flag.DurationVar(&o.timeout, "timeout", 60*time.Second, "per-request timeout")
 	flag.DurationVar(&o.cancelAfter, "cancel-after", 0, "disconnect each request after this long (tests cancellation)")
 	flag.IntVar(&o.maxInflight, "max-inflight", 20000, "requests beyond this many in flight are dropped and counted")
@@ -66,8 +67,8 @@ func main() {
 	flag.BoolVar(&o.stream, "stream", true, "use streaming")
 	flag.BoolVar(&o.jsonOut, "json", false, "print the summary as JSON")
 	flag.Parse()
-	if o.rate <= 0 || o.duration <= 0 {
-		fmt.Fprintln(os.Stderr, "loadgen: -rate and -duration must be positive")
+	if o.rate <= 0 || o.duration <= 0 || o.warmup < 0 {
+		fmt.Fprintln(os.Stderr, "loadgen: -rate and -duration must be positive, -warmup not negative")
 		os.Exit(2)
 	}
 
@@ -106,14 +107,18 @@ func run(o options) summary {
 	var inflight atomic.Int64
 	dropped := 0
 
-	start := time.Now().Add(20 * time.Millisecond)
-	for i := 0; i < total; i++ {
+	// Warm-up requests have a negative index: sent like the others, not counted.
+	warm := int(o.rate * o.warmup.Seconds())
+	start := time.Now().Add(20*time.Millisecond + time.Duration(warm)*interval)
+	for i := -warm; i < total; i++ {
 		at := start.Add(time.Duration(i) * interval)
 		if d := time.Until(at); d > 0 {
 			time.Sleep(d)
 		}
 		if inflight.Load() >= int64(o.maxInflight) {
-			dropped++
+			if i >= 0 {
+				dropped++
+			}
 			continue
 		}
 		inflight.Add(1)
@@ -122,6 +127,9 @@ func run(o options) summary {
 			defer wg.Done()
 			defer inflight.Add(-1)
 			r := do(client, o, body, at)
+			if i < 0 {
+				return
+			}
 			mu.Lock()
 			results = append(results, r)
 			mu.Unlock()

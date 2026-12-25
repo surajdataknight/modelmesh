@@ -20,7 +20,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 |---|---|
 | `configs/local.json` | Two local `mockllm` instances with failover: the default development setup |
 | `configs/compose.json` | Used by `docker-compose.yml`; the image's default config |
-| `configs/bench.json` | Benchmark settings used by `scripts/bench.sh` |
+| `configs/bench.json` | Benchmark settings used by `scripts/bench.sh` and `scripts/bench-network.sh` |
 | `configs/ollama.json` | A local Ollama model with a mock fallback (needs Ollama installed) |
 | `configs/hosted-optional.json` | **Optional, and hosted APIs may charge**: Groq's `openai/gpt-oss-20b` (key in `GROQ_API_KEY`) with a mock fallback. Never needed for development or tests. |
 

@@ -37,7 +37,8 @@ and each row maps to a test.
 
 Measured on ModelMesh alone on 2026-11-18 (2-vCPU VM, Go 1.24.7); speed, failover and
 overload are compared below. Method, raw data, limitations and that day's speed runs are in
-[docs/benchmarks.md](docs/benchmarks.md).
+[docs/benchmarks.md](docs/benchmarks.md), with a later test of network delay and dead
+provider connections on a simulated network.
 
 | What | Result |
 |---|---|
@@ -73,8 +74,8 @@ In the dead-provider row only ModelMesh skips the dead provider: Bifrost's circu
 is an Enterprise feature, and LiteLLM's cooldown does not trigger at this load with its
 defaults. [docs/comparison.md](docs/comparison.md) has the method, the limitations and every
 test, with the raw results beside it; `scripts/compare.sh` reruns it. Its ModelMesh numbers
-differ from those in [docs/benchmarks.md](docs/benchmarks.md): another machine, Go version
-and method.
+differ from those in [docs/benchmarks.md](docs/benchmarks.md): other Go versions and
+methods, and mostly another machine.
 
 ## Quick start
 

@@ -1,12 +1,16 @@
 # Benchmarks
 
 All numbers below were **measured** on 2026-11-18, on the machine described here, with
-the code of that day; later changes to the code were not measured again. The raw results
-(JSON per run, plus a text summary) are in
-[`benchmark-results/2026-11-18/`](benchmark-results/2026-11-18/). To reproduce them:
+the code of that day; later changes to the code were not measured again. The exception is
+[section 8](#8-network-delay-https-and-connections-that-go-silent), measured on 2026-12-24
+on another machine. The raw results (JSON per run, plus a text summary) are in
+[`benchmark-results/2026-11-18/`](benchmark-results/2026-11-18/) and
+[`benchmark-results/2026-12-24-network/`](benchmark-results/2026-12-24-network/). To
+reproduce them:
 
 ```sh
-scripts/bench.sh                  # end to end, all scenarios (~9 minutes)
+scripts/bench.sh                  # end to end, sections 1 to 7 (~9 minutes)
+scripts/bench-network.sh          # section 8 (~40 minutes)
 make bench-micro                  # in-process Go benchmarks
 ```
 
@@ -158,6 +162,58 @@ limited to `max_concurrent_requests` = 1,000.
 Admitted streams kept their normal latency, and memory stayed bounded because excess load
 was rejected rather than queued.
 
+## 8. Network delay, HTTPS, and connections that go silent
+
+The network here is **simulated** on one machine: Linux `tc netem` delays or drops packets
+on loopback, separately for the client-gateway hop and the provider hop. The mock serves
+HTTPS and sends 100 tokens at 50 per second after 200 ms, so a stream lasts about 2.2 s.
+
+Machine: Intel Core i5-12400F, WSL2 with 6 CPUs, Go 1.27.5; the gateway alone on CPU 5,
+the mock and the load generator on CPUs 0-4. Do not compare these numbers with the other
+sections.
+
+### Delay on both hops
+
+97 requests per second for 20 s, after a 6 s warm-up on the same connections; 5 rounds,
+medians. "Added" is the gateway's TTFT p50 minus the direct one in the same round. All
+58,200 measured requests succeeded.
+
+| Round trip: client to gateway / to provider | TTFT p50, direct → gateway | Added at p50 [min-max] | TTFT p99, direct → gateway | Total p50, direct → gateway | Gateway CPU per request |
+|---|---|---|---|---|---|
+| none / none | 201.5 → 202.0 ms | 0.6 ms [0.4-0.6] | 202.6 → 204.5 ms | 2,246 → 2,244 ms | 2.8 ms |
+| 2 ms / 30 ms (gateway near the client) | 231.5 → 234.0 ms | 2.5 ms [2.4-2.8] | 232.5 → 237.1 ms | 2,272 → 2,276 ms | 2.2 ms |
+| 30 ms / 30 ms (gateway far from the client) | 231.5 → 262.1 ms | 30.6 ms [30.5-30.7] | 232.6 → 263.9 ms | 2,272 → 2,304 ms | 2.2 ms |
+
+- **Median:** the extra hop costs its own round trip. Apart from that, the gateway adds
+  about 0.5 to 0.6 ms, with or without a delay.
+- **p99:** apart from the hop, the gateway adds about 1 to 3 ms (median of the rounds); in
+  one round it was 21 ms.
+
+### Connections that go silent
+
+After 10 s, every open connection between the gateway and the provider goes silent, as when
+a firewall forgets it: packets are dropped and nothing is closed. New connections work. The
+load goes on for 120 s. The model has **one target and no second provider**; timeouts,
+retries and breaker are the defaults, with a 2 ms / 30 ms network. Failed requests after
+that moment, over 3 rounds:
+
+| Rate | v1.0.1 (HTTP/2, one shared connection) | Now (HTTP/1.1, one connection per open request) | Last failure, now |
+|---|---|---|---|
+| 1/s | 366 of 366 (100%) | 6 of 366 (1.6%) | 30 s |
+| 10/s | 3,450 of 3,666 (94%) | 372 of 3,666 (10%) | 40 s |
+| 100/s | 27,597 of 36,506 (76%) | 3,724 of 36,685 (10%) | 40 s |
+
+- **v1.0.1 was still failing when the load ended:** it kept sending new requests on the
+  dead connection. Its raw results are in the `v1.0.1` folder beside the others.
+- **Now, the streams that were open are lost.** Each ends with an `upstream_stalled` error
+  event after 30 s of silence (`timeouts.idle`); after the first byte nothing is retried.
+- **Most failures at 10/s and 100/s come from the breaker.** Those broken streams open it,
+  so for 10 s (`breaker.open_duration`) new requests get an immediate
+  `no_available_provider`. With a second target they would go there instead.
+- **Requests still waiting for their first token** on a dead connection time out after 30 s
+  (`timeouts.first_token`) and can be retried. Over all rounds 75 were answered late and 44
+  failed with `upstream_timeout`.
+
 ## In-process microbenchmarks
 
 `make bench-micro` (`go test -bench`): client, mock, and gateway all run in one process
@@ -203,17 +259,23 @@ fixed and pinned by a regression test.
    (`TestConnectionReusedWhenTerminatorArrivesLate`)
 6. **A slow request body hung instead of returning 408.** net/http tried to drain the
    unread body before sending the response. (`TestSlowRequestBodyGets408`)
+7. **One silent HTTP/2 connection blocked a healthy provider.** All requests to an HTTPS
+   provider shared it, and nothing noticed that it was dead. Providers are now called over
+   HTTP/1.1, and idle connections are checked with TCP keep-alive.
+   (`TestSilentConnectionDoesNotBlockProvider`, `TestKeepAliveFindsDeadConnections`)
 
 ## Limitations
 
-- **Hardware:** one small 2-vCPU VM. The load generator and mocks share one core, so the
-  rig, not the gateway, sets the ceiling on the heavier scenarios.
-- **Repetitions:** the end-to-end scenarios ran once per configuration. Their run-to-run
-  variance was not quantified. Only the microbenchmarks were repeated (3×).
-- **Network:** loopback only. Real deployments add network latency on both hops, which
-  makes the gateway's share of total latency even smaller.
-- **No other gateways here.** For LiteLLM and Bifrost, measured beside ModelMesh on another
-  machine with another method, see [comparison.md](comparison.md). Vendor-published figures
+- **Hardware:** one small 2-vCPU VM for sections 1 to 7. The load generator and mocks share
+  one core, so the rig, not the gateway, sets the ceiling on the heavier scenarios.
+- **Repetitions:** in sections 1 to 7 each end-to-end scenario ran once per configuration,
+  and its run-to-run variance was not quantified. The microbenchmarks were repeated 3×;
+  section 8 has 5 rounds (delay) and 3 (silent connections).
+- **Network:** no real network. Sections 1 to 7 use plain HTTP over loopback. Section 8
+  adds HTTPS, a fixed delay and silent connections, all simulated on one machine: no
+  jitter, random packet loss or bandwidth limit, and no real provider's network.
+- **No other gateways here.** For LiteLLM and Bifrost, measured beside ModelMesh with
+  another method, see [comparison.md](comparison.md). Vendor-published figures
   use other hardware and methods, so they are not comparable with these.
-- **Go version:** Go 1.24.7. Go 1.27's faster JSON decoding and allocation changes may
-  shift these numbers somewhat.
+- **Go version:** Go 1.24.7, and 1.27.5 in section 8. Go 1.27's faster JSON decoding and
+  allocation changes may shift the older numbers somewhat.

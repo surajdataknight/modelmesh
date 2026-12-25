@@ -1,0 +1,5 @@
+host: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64, 6 CPUs, 12th Gen Intel(R) Core(TM) i5-12400F
+go: bin/modelmesh: go1.27.5
+gateway: bin/modelmesh, modelmesh dev (go1.27.5)
+placement: taskset -c 5 for the gateway; taskset -c 0-4 for the mock and loadgen
+date: 2026-12-24T20:58:33+00:00

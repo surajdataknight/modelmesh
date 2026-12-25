@@ -1,0 +1,13 @@
+median [min-max] over the rounds; times in ms
+delay  far direct: ttft p50 231.51 [231.47-231.53], p99 232.57 [232.38-232.68]; total p50 2272.1 [2269.28-2274.03], p99 2279.41 [2278.35-2288.32]; cpu/request -; peak rss MB -; ok 9700/9700; connect gateway -, provider 30.21 [30.19-30.23]
+delay  far gateway: ttft p50 262.05 [261.96-262.23], p99 263.86 [263.81-283.41]; total p50 2304.34 [2302.8-2319.67], p99 2312.67 [2309.45-2356.11]; cpu/request 2.24 [2.05-2.93]; peak rss MB 45.46 [45.28-46.13]; ok 9700/9700; connect gateway 30.21 [30.14-30.25], provider 30.2 [30.19-30.27]
+delay  near direct: ttft p50 231.52 [231.44-231.58], p99 232.46 [232.36-233.01]; total p50 2271.81 [2270.06-2273.48], p99 2283.43 [2278.51-2306.67]; cpu/request -; peak rss MB -; ok 9700/9700; connect gateway -, provider 30.2 [30.16-30.3]
+delay  near gateway: ttft p50 234.04 [233.85-234.36], p99 237.14 [235.5-241.91]; total p50 2276.09 [2275.22-2279.52], p99 2284.65 [2281.92-2291.16]; cpu/request 2.2 [1.96-2.83]; peak rss MB 45.25 [45.11-45.57]; ok 9700/9700; connect gateway 2.19 [2.11-2.24], provider 30.18 [30.15-30.3]
+delay  none direct: ttft p50 201.49 [201.47-201.54], p99 202.62 [202.56-202.64]; total p50 2246.18 [2244.7-2247.37], p99 2254.01 [2252.84-2257.7]; cpu/request -; peak rss MB -; ok 9700/9700; connect gateway -, provider 0.12 [0.1-0.16]
+delay  none gateway: ttft p50 202.03 [201.86-202.16], p99 204.52 [203.56-205.22]; total p50 2243.98 [2243.34-2245.45], p99 2253.66 [2251.83-2259.23]; cpu/request 2.77 [2.51-3.05]; peak rss MB 43.59 [43.44-43.74]; ok 9700/9700; connect gateway 0.11 [0.08-0.14], provider 0.14 [0.11-0.16]
+added  far: ttft p50 30.56 [30.46-30.7]
+added  near: ttft p50 2.51 [2.39-2.78]
+added  none: ttft p50 0.56 [0.37-0.63]
+silent 1/s: 3 rounds; silenced 3 [3-3]; failed before 0; after: failed 6 of 366 (per round 2, 2, 2); last failure s 30.01 [30-30.01]; answered after a wait of 5 s or more 3; breaker openings 0; errors {"upstream_stalled":6}
+silent 10/s: 3 rounds; silenced 24 [24-24]; failed before 0; after: failed 372 of 3666 (per round 124, 124, 124); last failure s 40.21 [40.21-40.21]; answered after a wait of 5 s or more 6; breaker openings 3; errors {"no_available_provider":306,"upstream_stalled":60,"upstream_timeout":6}
+silent 100/s: 3 rounds; silenced 239 [239-239]; failed before 0; after: failed 3724 of 36685 (per round 1242, 1240, 1242); last failure s 40.24 [40.24-40.24]; answered after a wait of 5 s or more 66; breaker openings 3; errors {"no_available_provider":3073,"upstream_stalled":613,"upstream_timeout":38}
