@@ -156,6 +156,8 @@ described in [docs/configuration.md](docs/configuration.md).
     each target's answers and its load), `cheapest` (the price of this request), or
     `best` (a quality you set). A target that has gone silent is tried last
     ([Routing goals](docs/configuration.md#routing-goals)).
+  - A target can have request fields of its own, such as `max_tokens`, for the ones the
+    client left out.
   - Failover to a target not yet tried is immediate, also when it is another model on a
     provider already tried.
   - Retrying a target that already failed waits a full-jitter backoff and is limited by
@@ -219,7 +221,7 @@ flowchart LR
 
 ## Testing
 
-- **Size:** 150 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
+- **Size:** 153 tests (46 of them gateway failure-matrix and lifecycle tests) and 88%
   statement coverage. All tests pass under `go test -race`, repeatedly.
 - **No fakes of `net/http`:** gateway tests run the real handler against real HTTP
   servers over loopback: `mockllm`, or a small handler where a test needs an answer the

@@ -282,7 +282,7 @@ func (g *Gateway) route(ctx context.Context, w http.ResponseWriter, rc *http.Res
 // (success, or a terminal error) has been written to the client; otherwise
 // it returns the failure, which the caller may retry.
 func (g *Gateway) attempt(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, st *reqState, t target, tk resilience.Ticket) (done bool, f *failure) {
-	body, err := st.req.UpstreamBody(t.model)
+	body, err := st.req.UpstreamBody(t.model, t.params)
 	if err != nil {
 		t.br.Done(tk, resilience.Ignore)
 		return false, newFailure(kindInternal, "failed to encode upstream request")

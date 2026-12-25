@@ -210,6 +210,9 @@ type Target struct {
 	// slower than the others (such as a reasoning model that thinks before
 	// its first token).
 	Timeouts *TargetTimeouts `json:"timeouts,omitempty"`
+	// Params are request fields sent to this target only, such as
+	// max_tokens. A field the client sends itself wins over the one here.
+	Params map[string]json.RawMessage `json:"params,omitempty"`
 }
 
 // TargetTimeouts replace timeouts.first_token, idle, and attempt for one
@@ -615,6 +618,13 @@ func (c *Config) Validate() error {
 					if d != nil && *d <= 0 {
 						add("%s.targets[%d].timeouts.%s: must be positive", where, j, name)
 					}
+				}
+			}
+			for name := range tg.Params {
+				// Some servers read field names in any case, so "Model" is refused too.
+				switch strings.ToLower(name) {
+				case "model", "messages", "stream", "stream_options":
+					add("%s.targets[%d].params: %q is set by the gateway", where, j, name)
 				}
 			}
 		}

@@ -139,6 +139,30 @@ func TestTargetTimeouts(t *testing.T) {
 	}
 }
 
+func TestTargetParams(t *testing.T) {
+	keys := env(map[string]string{"MODELMESH_API_KEYS": "sk-test-local-key"})
+	withParams := func(o string) string {
+		return strings.Replace(minimal, `"model": "mock-small"}`, `"model": "mock-small", "params": `+o+`}`, 1)
+	}
+	for _, ok := range []string{`{"max_tokens": 8192, "extra_body": {"model": "nested is fine"}}`, `{}`} {
+		if _, err := Parse([]byte(withParams(ok)), keys); err != nil {
+			t.Errorf("params %s: %v; want them accepted", ok, err)
+		}
+	}
+	for o, want := range map[string]string{
+		`{"model": "x"}`:           `models[0].targets[0].params: "model" is set by the gateway`,
+		`{"messages": []}`:         `models[0].targets[0].params: "messages" is set by the gateway`,
+		`{"stream": true}`:         `models[0].targets[0].params: "stream" is set by the gateway`,
+		`{"stream_options": null}`: `models[0].targets[0].params: "stream_options" is set by the gateway`,
+		`{"Model": "x"}`:           `models[0].targets[0].params: "Model" is set by the gateway`,
+		`["max_tokens"]`:           "cannot unmarshal array",
+	} {
+		if _, err := Parse([]byte(withParams(o)), keys); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("params %s: err = %v; want %q", o, err, want)
+		}
+	}
+}
+
 func TestAuthNoneMustBeExplicit(t *testing.T) {
 	raw := strings.Replace(minimal, "{", `{"auth": {"mode": "none"},`, 1)
 	if _, err := Parse([]byte(raw), env(nil)); err != nil {

@@ -73,6 +73,7 @@ type target struct {
 	daily   *resilience.Cooldown // shared the same way
 	price   config.Price
 	quality int
+	params  map[string]json.RawMessage // request fields for this target only
 	// per-attempt timeouts: the target's own where set, else the global ones
 	firstToken, idle, attempt time.Duration
 }
@@ -136,7 +137,8 @@ func New(cfg *config.Config, log *slog.Logger, reg *metrics.Registry) (*Gateway,
 				g.perModel = append(g.perModel, ms)
 			}
 			ms := states[key]
-			tg := target{p: p, model: t.Model, s: speeds[key], br: ms.b, cd: ms.cd, daily: ms.daily, price: cfg.TargetPrice(t)}
+			tg := target{p: p, model: t.Model, s: speeds[key], br: ms.b, cd: ms.cd, daily: ms.daily,
+				price: cfg.TargetPrice(t), params: t.Params}
 			tg.firstToken, tg.idle, tg.attempt = cfg.TimeoutsFor(t)
 			if t.Quality != nil {
 				tg.quality = *t.Quality

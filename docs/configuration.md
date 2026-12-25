@@ -74,6 +74,7 @@ Durations are strings such as `"250ms"`, `"30s"`, or `"5m"`.
 | `models[].targets[].price_per_1k_prompt`, `price_per_1k_completion` | the provider's | This target's own price, for a provider that serves models at different prices |
 | `models[].targets[].quality` | — | A whole number, higher is better, that ranks targets for `best`. Set it on every target of a model or on none. |
 | `models[].targets[].timeouts` | the global ones | `{ "first_token": …, "idle": …, "attempt": … }` for this target, e.g. a reasoning model that thinks before its first token. A field left out keeps the global value; `timeouts.request` still bounds the whole request. |
+| `models[].targets[].params` | — | Request fields sent to this target only, e.g. `{ "max_tokens": 8192 }`. They fill in what the client left out: a field the client sends, even as `null`, wins. `model`, `messages`, `stream` and `stream_options` are refused, because the gateway sets them. |
 
 ## Hiding the upstream
 

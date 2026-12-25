@@ -59,6 +59,9 @@ extensions, …) is forwarded with its value unchanged. The body is encoded agai
 spacing, key order, and string escapes may differ from what the client sent. Whether a
 field works depends on the upstream. The gateway doesn't claim universal compatibility.
 
+A target can add fields of its own (`params` in the [configuration](configuration.md#reference)).
+They fill in what the client left out and never replace a field it sent.
+
 ## Not supported
 
 - The Responses, Assistants, Embeddings, Images, Audio, Realtime, and legacy Completions

@@ -172,9 +172,13 @@ func contentLen(c json.RawMessage) int {
 // is replaced with the upstream model name and, for streams, usage reporting
 // is always requested so the gateway can account tokens even when the client
 // did not ask for them (the extra chunk is filtered out before the client
-// sees it).
-func (r *ChatRequest) UpstreamBody(upstreamModel string) ([]byte, error) {
-	out := make(map[string]json.RawMessage, len(r.raw)+1)
+// sees it). params are the target's own fields: each one is added unless the
+// client sent a field of that name.
+func (r *ChatRequest) UpstreamBody(upstreamModel string, params map[string]json.RawMessage) ([]byte, error) {
+	out := make(map[string]json.RawMessage, len(r.raw)+len(params)+1)
+	for k, v := range params {
+		out[k] = v
+	}
 	for k, v := range r.raw {
 		out[k] = v
 	}

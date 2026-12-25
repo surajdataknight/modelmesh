@@ -52,7 +52,7 @@ func TestUpstreamBodyRewritesModelAndPreservesUnknownFields(t *testing.T) {
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	body, err := req.UpstreamBody("llama3.2:1b")
+	body, err := req.UpstreamBody("llama3.2:1b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestUpstreamBodyRewritesModelAndPreservesUnknownFields(t *testing.T) {
 
 func TestUpstreamBodyNonStreamHasNoStreamOptions(t *testing.T) {
 	req, _ := ParseChatRequest([]byte(`{"model":"fast","messages":[{"role":"user","content":"hi"}]}`))
-	body, err := req.UpstreamBody("up")
+	body, err := req.UpstreamBody("up", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestUpstreamBodyModelNameIsValidJSON(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	for _, name := range []string{"plain", `quote"and\slash`, "bell\a", "ctrl\x01", "tag\U000E0001"} {
-		body, err := req.UpstreamBody(name)
+		body, err := req.UpstreamBody(name, nil)
 		if err != nil {
 			t.Fatalf("%q: %v", name, err)
 		}
