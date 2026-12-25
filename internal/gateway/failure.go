@@ -79,13 +79,6 @@ type failure struct {
 
 func newFailure(k failKind, msg string) *failure { return &failure{failKind: k, msg: msg} }
 
-// attemptFailed records a failed attempt in metrics and on the breaker.
-func (g *Gateway) attemptFailed(a *attemptState, f *failure) (bool, *failure) {
-	g.m.attempts.With(a.t.p.Name, f.result).Inc()
-	a.t.br.Done(a.tk, f.breaker)
-	return false, f
-}
-
 // statusFailure classifies a non-2xx upstream response.
 func (g *Gateway) statusFailure(a *attemptState) *failure {
 	p, resp, code := a.t.p, a.resp, a.resp.StatusCode

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -26,57 +25,29 @@ var readerPool = sync.Pool{New: func() any { return sse.NewReader(nil, 0) }}
 // response (after [DONE], or after an error status) to reuse the connection.
 const drainTimeout = 100 * time.Millisecond
 
-// stream handles a 2xx streaming response.
+// sendStream gives a stream to the client, from the first event that open has
+// read to the end.
 //
-// Before the first event arrives nothing has been sent to the client, so
-// any failure is returned to route() and may be retried elsewhere. The
-// first valid event is the commit point: headers and that event are
-// written and flushed, and from then on failures are reported in-band as an
-// SSE error event followed by closing the stream — never retried, because
-// the client already holds part of an answer.
+// Before the first event arrived nothing had been sent to the client, so any
+// failure went back to route() and could be retried elsewhere. This is the
+// commit point: headers and the first event are written and flushed, and from
+// then on failures are reported in-band as an SSE error event followed by
+// closing the stream — never retried, because the client already holds part
+// of an answer.
 //
 // One goroutine (the handler's) owns both the upstream body and the
 // ResponseWriter. Reads and writes alternate synchronously, so a slow client
 // slows reading from the provider through TCP flow control, and memory per
 // stream stays bounded by one event.
-func (g *Gateway) stream(a *attemptState) (bool, *failure) {
-	st, t, p, w, pd, wd := a.st, a.t, a.t.p, a.w, a.pd, a.wd
-	if mt, _, _ := mime.ParseMediaType(a.resp.Header.Get("Content-Type")); mt != "text/event-stream" {
-		return g.attemptFailed(a, newFailure(kindMalformed, "upstream did not return an event stream"))
-	}
-
-	rd := readerPool.Get().(*sse.Reader)
-	rd.Reset(a.resp.Body, g.cfg.Limits.MaxEventBytes)
-	defer func() {
-		rd.Reset(nil, 0) // drop the reference to the body before pooling
-		readerPool.Put(rd)
-	}()
-	first, err := rd.Next()
-	if err != nil {
-		return g.attemptFailed(a, g.preCommitStreamFailure(a, err))
-	}
-	info := api.InspectChunk(first)
-	switch {
-	case string(first) == "[DONE]" || !info.Valid:
-		return g.attemptFailed(a, newFailure(kindMalformed, "upstream sent an invalid first stream event"))
-	case info.ErrorBody:
-		return g.attemptFailed(a, newFailure(kindErrorEvent, "upstream reported an error before streaming"))
-	}
-
-	// ---- commit point ----
+func (g *Gateway) sendStream(w http.ResponseWriter, rc *http.ResponseController, a *attemptState) {
+	st, t, rd, wd := a.st, a.t, a.rd, a.wd
 	// The provider has started a valid response: count it as healthy now,
 	// not when the stream ends. Recording successes only at stream end while
 	// failures are recorded instantly makes a consecutive-failure breaker
 	// trip on a modestly flaky provider (found by the faults benchmark).
 	// How the stream ends is recorded on its own, by StreamEnded below.
 	a.tk = t.br.StreamStarted(a.tk)
-	// The idle window covers only waits on the provider: time spent writing to
-	// a slow client must not count against it.
-	wd.commit()
-	now := g.now()
-	g.m.upstreamTTFT.With(p.Name).Observe(now.Sub(pd.sent).Seconds())
-	t.s.answered(pd, now, now.Sub(pd.sent).Seconds())
-	st.committed, st.provider, st.upstreamModel, st.price = true, p, t.model, t.price
+	st.commit(t)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -86,9 +57,10 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 	g.m.streams.Add(1)
 	defer g.m.streams.Add(-1)
 
-	cw := &clientWriter{w: w, rc: a.rc, window: g.cfg.Timeouts.ClientWrite.D()}
+	cw := &clientWriter{w: w, rc: rc, window: g.cfg.Timeouts.ClientWrite.D()}
 	result, outcome := resilience.Success, outSuccess
-	ev, evInfo := first, info
+	ev, evInfo := a.data, a.info
+	var err error
 	for {
 		g.account(st, evInfo)
 		if !(evInfo.UsageOnly && !st.req.IncludeUsage) {
@@ -112,6 +84,8 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 			}
 		}
 
+		// The idle window covers only waits on the provider: time spent
+		// writing to a slow client must not count against it.
 		wd.kick()
 		ev, err = rd.Next()
 		wd.stop()
@@ -156,10 +130,9 @@ func (g *Gateway) stream(a *attemptState) (bool, *failure) {
 	if outcome != outSuccess {
 		resultLabel = "stream_" + outcome
 	}
-	g.m.attempts.With(p.Name, resultLabel).Inc()
+	g.m.attempts.With(t.p.Name, resultLabel).Inc()
 	t.br.StreamEnded(a.tk, result)
 	st.status, st.outcome = http.StatusOK, outcome
-	return true, nil
 }
 
 // drain reads the small rest of an upstream response so that its connection
